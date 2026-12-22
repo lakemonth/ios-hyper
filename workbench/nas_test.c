@@ -259,6 +259,122 @@ no_radio_no_signal(void)
 	    state.dbm, state.radio_interface);
 }
 
+/* two NAS instances keep independent 5G / LTE parser state */
+static void
+dual_sim_isolated(void)
+{
+	struct hakios_nas_state sim1, sim2;
+
+	registered_on_lte(&sim1);
+	registered_on_lte(&sim2);
+	APPLY(&sim1, 0x4d, { 0x4e, 1, { 1 } }, { 0x4f, 1, { 0 } });
+	APPLY(&sim1, 0x4f, LTE_90, NR_NONE);
+	APPLY(&sim2, 0x4d, { 0x4e, 1, { 0 } }, { 0x4f, 1, { 0 } });
+	APPLY(&sim2, 0x4f, LTE_90, NR_NONE);
+	CHECK(sim1.radio_interface == 12 && sim1.dbm == -90, "SIM1 stays 5G (radio %u, %d)", sim1.radio_interface, sim1.dbm);
+	CHECK(sim2.radio_interface == 8 && sim2.dbm == -90, "SIM2 stays LTE (radio %u, %d)", sim2.radio_interface, sim2.dbm);
+}
+
+/* 5G SA: NR5G Service Status Info (0x4a=2) and NR-only signal info (0x17) work even after legacy 0x20 */
+static void
+sa_5g_direct(void)
+{
+	struct hakios_nas_state state = { 0 };
+
+	hakios_nas_apply(&state, frame, serving_system("5GSA", 4));
+	APPLY(&state, 0x20, { 0x01, 2, { 0xa6, 8 } });
+	APPLY(&state, 0x4d, { 0x4a, 1, { 2 } });
+	CHECK(APPLY(&state, 0x4f, NR_81) == 1, "5G SA NR signal accepted");
+	CHECK(state.radio_interface == 12 && state.dbm == -81 && state.bars == 4, "5G SA -81 dBm 4 bars (radio %u, %d, %u)",
+	    state.radio_interface, state.dbm, state.bars);
+}
+
+static uint8_t sent_packets[8][32];
+static size_t sent_lengths[8];
+static unsigned sent_count;
+static void (*saved_recv_cb)(void *, uint32_t, uint32_t, const void *, size_t);
+static void (*saved_server_cb)(void *, bool, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+static void *saved_server_ctx;
+
+static struct hakios_qrtr_port *
+mock_open(void (*recv)(void *, uint32_t, uint32_t, const void *, size_t),
+    void (*srv)(void *, bool, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t), void *ctx)
+{
+	saved_recv_cb = recv;
+	saved_server_cb = srv;
+	saved_server_ctx = ctx;
+	return (struct hakios_qrtr_port *)1;
+}
+
+static int
+mock_lookup(struct hakios_qrtr_port *port, uint32_t service, uint32_t version, uint32_t instance)
+{
+	(void)port; (void)service; (void)version; (void)instance;
+	return 0;
+}
+
+static int
+mock_send(struct hakios_qrtr_port *port, uint32_t node, uint32_t dst, const void *data, size_t len)
+{
+	(void)port; (void)node; (void)dst;
+	if (sent_count < 8 && len <= sizeof(sent_packets[0])) {
+		memcpy(sent_packets[sent_count], data, len);
+		sent_lengths[sent_count] = len;
+		sent_count++;
+	}
+	return 0;
+}
+
+static void
+mock_close(struct hakios_qrtr_port *port)
+{
+	(void)port;
+}
+
+static void
+sub_bind_sent(void)
+{
+	static const struct hakios_qrtr_ops ops = { .open = mock_open, .lookup = mock_lookup, .send = mock_send, .close = mock_close };
+	struct hakios_nas_client client;
+
+	sent_count = 0;
+	CHECK(hakios_nas_client_open_sub(&client, &ops, 2, NULL, NULL) == 0, "open sub 2");
+	saved_server_cb(saved_server_ctx, true, 3, 1, 0, 0, 10);
+	CHECK(sent_count >= 5, "bind + 4 poll requests sent (%u)", sent_count);
+	CHECK(sent_lengths[0] == 11 && sent_packets[0][3] == 0x45 && sent_packets[0][4] == 0x00 &&
+	    sent_packets[0][7] == 0x01 && sent_packets[0][8] == 1 && sent_packets[0][10] == 1,
+	    "first frame is NAS Bind Subscription (0x45) for secondary SIM");
+	hakios_nas_client_close(&client);
+}
+
+static void
+sub_ind_ignored(void)
+{
+	static const struct hakios_qrtr_ops ops = { .open = mock_open, .lookup = mock_lookup, .send = mock_send, .close = mock_close };
+	struct hakios_nas_client client;
+	uint8_t bind_fail[14] = { 2, 1, 0, 0x45, 0x00, 7, 0, 2, 4, 0, 1, 0, 0x10, 0 };
+	uint8_t ind[64];
+	size_t len;
+
+	sent_count = 0;
+	CHECK(hakios_nas_client_open_sub(&client, &ops, 2, NULL, NULL) == 0, "open sub 2");
+	saved_server_cb(saved_server_ctx, true, 3, 1, 0, 0, 10);
+	CHECK(client.bound, "bound set after initial poll");
+	saved_recv_cb(saved_server_ctx, 0, 10, bind_fail, sizeof(bind_fail));
+	CHECK(!client.bound, "failed bind resets bound for retry");
+	len = serving_system("Mobile", 6);
+	CHECK(len <= sizeof(ind), "ind buffer fits");
+	memcpy(ind, frame, len);
+	ind[0] = 4;
+	saved_recv_cb(saved_server_ctx, 0, 10, ind, len);
+	CHECK(!client.state.registered, "unsolicited indication ignored on bound client");
+	len = serving_system("Telecom", 7);
+	saved_recv_cb(saved_server_ctx, 0, 10, frame, len);
+	CHECK(client.state.registered && strcmp(client.state.operator_name, "Telecom") == 0,
+	    "polled response applied on bound client");
+	hakios_nas_client_close(&client);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -268,6 +384,8 @@ main(int argc, char **argv)
 		{ "utf16_control", utf16_control }, { "latin1_not_utf16", latin1_not_utf16 }, { "utf16_cut_whole", utf16_cut_whole },
 		{ "plmn_ucs2", plmn_ucs2 }, { "lte_stays_lte", lte_stays_lte }, { "offered_is_5g", offered_is_5g },
 		{ "measured_leg", measured_leg }, { "no_radio_no_signal", no_radio_no_signal },
+		{ "dual_sim_isolated", dual_sim_isolated }, { "sa_5g_direct", sa_5g_direct }, { "sub_bind_sent", sub_bind_sent },
+		{ "sub_ind_ignored", sub_ind_ignored },
 	};
 
 	if (argc < 2) {

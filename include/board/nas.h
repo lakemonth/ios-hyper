@@ -21,6 +21,12 @@ struct hakios_nas_state {
 	 * service provider name, else the network's long / short name); "" until it has answered */
 	char plmn_name[32];
 	uint16_t plmn_mcc, plmn_mnc;
+	/* per-instance parser state (keeps dual-SIM NAS clients from overwriting each other) */
+	bool info_reads, legacy_reads, nr_up, nr_offered, nr_sa;
+	bool nr_info_seen, serving_seen;
+	uint8_t nr_missing, nr_not_offered;
+	uint8_t nr_available, nr_restricted;
+	uint8_t last_cs, last_ps;
 };
 
 /* Apply one complete QMI NAS frame. 1: state changed; 0: ignored; -1: malformed. */
@@ -41,12 +47,16 @@ struct hakios_nas_client {
 	uint16_t transaction;
 	uint32_t answers;       /* NAS frames received, changed or not */
 	bool connected;
+	uint8_t subscription;   /* 0: default (unbound), 1: primary SIM, 2: secondary SIM */
+	bool bound;             /* true once Bind Subscription (0x45) has been sent */
 	uint16_t name_asked_mcc, name_asked_mnc;        /* (Get PLMN Name: for which network, and how often) */
 	uint8_t name_tries;
 };
 
 int hakios_nas_client_open(struct hakios_nas_client *client, const struct hakios_qrtr_ops *transport,
     void (*changed)(void *, const struct hakios_nas_state *), void *context);
+int hakios_nas_client_open_sub(struct hakios_nas_client *client, const struct hakios_qrtr_ops *transport,
+    uint8_t subscription, void (*changed)(void *, const struct hakios_nas_state *), void *context);
 /* Get Serving System and Get Signal Info. Poll regularly until indications are configured. */
 int hakios_nas_client_poll(struct hakios_nas_client *client);
 void hakios_nas_client_close(struct hakios_nas_client *client);

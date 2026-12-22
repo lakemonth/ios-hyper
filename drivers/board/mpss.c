@@ -6273,8 +6273,8 @@ step_qrtr(void)
 #define DMS_BIND_SUBSCRIPTION   0x0054  /* (2026-12-15) a DMS client bound to subscription 2 (TLV 1: 32 bits, 1 primary, 2 secondary) */
 #define DMS_ONLINE              0
 
-static struct hakios_nas_client nas;
-static bool nas_opened;
+static struct hakios_nas_client nas, nas_sub2;
+static bool nas_opened, nas2_opened;
 static struct hakios_qrtr_port *dms_port;
 static uint32_t dms_node, dms_port_number;      /* where DMS is; 0: not seen */
 static volatile uint32_t dms_answers;
@@ -6284,9 +6284,15 @@ static uint32_t dms_waited_message;      /* the message whose answer dms_set_mod
 static int cellular_up, cellular_registered, cellular_bars, cellular_dbm, cellular_radio;
 static char cellular_operator[40];               /* "MCC MNC name" of the serving network; "" when none */
 static int cellular_mcc, cellular_mnc;          /* (2026-11-24) the serving network's code; 0 when none */
+static int cellular2_up, cellular2_registered, cellular2_bars, cellular2_dbm, cellular2_radio;
+static char cellular2_operator[40];
+static int cellular2_mcc, cellular2_mnc;
+static int cellular_sim_count;
+static volatile int cellular_data_slot = 1;     /* 1: SIM 1 (primary), 2: SIM 2 (secondary) */
+static volatile int cellular_data_slot_applied = 1;
 static char cellular_ip[20], cellular_gateway[20], cellular_dns[44];  /* the data session's addresses; "" until it is up */
 static int cellular_data, cellular_mtu;         /* 1 once the data session is up */
-static uint32_t nas_polls, nas_changes;
+static uint32_t nas_polls, nas_changes, nas2_polls, nas2_changes;
 static void call_probe_again(void);    /* (2026-12-15) late_registration_ims */
 static bool ims_option(void);
 static volatile bool nas_boot_done;     /* step_nas's wait for the registration is over */
@@ -6307,7 +6313,7 @@ SYSCTL_STRING(_kern_hakios, OID_AUTO, cellular_fw, CTLFLAG_RD | CTLFLAG_LOCKED, 
  * EID, as the modem gives them. They identify the phone and its owner: readable by root and Settings (Preferences) only --
  * not by apps -- and never written to the log.
  */
-static char cellular_imei[24], cellular_imei2[24], cellular_iccid[24], cellular_eid[40];
+static char cellular_imei[24], cellular_imei2[24], cellular_iccid[24], cellular_iccid2[24], cellular_eid[40];
 
 static int
 sysctl_cellular_ident SYSCTL_HANDLER_ARGS
@@ -6326,6 +6332,8 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, cellular_imei2, CTLTYPE_STRING | CTLFLAG_RD 
     sysctl_cellular_ident, "A", "the second IMEI, of subscription 2 (root and Settings only)");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cellular_iccid, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, cellular_iccid, sizeof(cellular_iccid),
     sysctl_cellular_ident, "A", "the active SIM's ICCID (root and Settings only)");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cellular_iccid2, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, cellular_iccid2, sizeof(cellular_iccid2),
+    sysctl_cellular_ident, "A", "the second SIM's ICCID (root and Settings only)");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cellular_eid, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, cellular_eid, sizeof(cellular_eid),
     sysctl_cellular_ident, "A", "the eSIM chip's EID (root and Settings only)");
 SYSCTL_STRING(_kern_hakios, OID_AUTO, cellular_operator, CTLFLAG_RD | CTLFLAG_LOCKED, cellular_operator, 0,
@@ -6333,6 +6341,24 @@ SYSCTL_STRING(_kern_hakios, OID_AUTO, cellular_operator, CTLFLAG_RD | CTLFLAG_LO
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_mcc, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_mcc, 0,
     "the serving network's MCC (0: not registered)");
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_mnc, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_mnc, 0, "the serving network's MNC");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_up, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_up, 0,
+    "subscription 2 NAS client is connected");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_registered, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_registered, 0,
+    "subscription 2 registered with a network");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_bars, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_bars, 0,
+    "subscription 2 signal, 0 to 4 bars");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_dbm, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_dbm, 0,
+    "subscription 2 signal, dBm; 0: none read");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_radio, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_radio, 0,
+    "subscription 2 radio (QMI NAS): 4 GSM, 5 UMTS, 8 LTE, 12 NR");
+SYSCTL_STRING(_kern_hakios, OID_AUTO, cellular2_operator, CTLFLAG_RD | CTLFLAG_LOCKED, cellular2_operator, 0,
+    "subscription 2 serving network name");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_mcc, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_mcc, 0,
+    "subscription 2 serving network MCC");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular2_mnc, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular2_mnc, 0,
+    "subscription 2 serving network MNC");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_sim_count, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_sim_count, 0,
+    "number of present SIM cards detected by UIM");
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_data, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_data, 0, "1: the data session is up");
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_mtu, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_mtu, 0, "the data session's MTU");
 SYSCTL_STRING(_kern_hakios, OID_AUTO, cellular_ip, CTLFLAG_RD | CTLFLAG_LOCKED, cellular_ip, 0, "the data session's IPv4 address");
@@ -6341,6 +6367,36 @@ SYSCTL_STRING(_kern_hakios, OID_AUTO, cellular_dns, CTLFLAG_RD | CTLFLAG_LOCKED,
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_dbm, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_dbm, 0, "signal, dBm; 0: none read");
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_radio, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_radio, 0,
     "the radio (QMI NAS): 4 GSM, 5 UMTS, 8 LTE, 12 NR");
+
+static int sysctl_cellular_data_slot SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cellular_data_slot, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_cellular_data_slot, "I", "active data SIM slot: 1 primary, 2 secondary");
+SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_data_slot_applied, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&cellular_data_slot_applied, 0,
+    "active data SIM slot currently bound in WDS: 1 or 2");
+
+static int
+sysctl_cellular_data_slot SYSCTL_HANDLER_ARGS
+{
+	int value = cellular_data_slot, error;
+	char who[32] = "";
+
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == USER_ADDR_NULL) {
+		return error;
+	}
+	if (value != 1 && value != 2) {
+		return EINVAL;
+	}
+	proc_selfname(who, sizeof(who));
+	if (!kauth_cred_issuser(kauth_cred_get()) && strcmp(who, "SpringBoard") != 0 && strcmp(who, "Preferences") != 0) {
+		return EPERM;
+	}
+	if (value != cellular_data_slot) {
+		tell("mpss: mode: %s switches cellular data slot %d -> %d\n", who, cellular_data_slot, value);
+	}
+	cellular_data_slot = value;
+	return 0;
+}
 
 /*
  * (2026-12-15, a tester: airplane mode left the phone ringing, and the Cellular Data switch did not turn mobile data off)
@@ -6419,9 +6475,23 @@ static int cellular_no_service;
 SYSCTL_INT(_kern_hakios, OID_AUTO, cellular_no_service, CTLFLAG_RD | CTLFLAG_LOCKED, &cellular_no_service, 0,
     "1: no SIM in any slot, or the modem crashed");
 static volatile bool wds_registered;      /* NAS says the modem is registered (set by nas_changed) */
+static volatile bool wds2_registered;     /* subscription 2 NAS says registered */
 static void probe_dump(const char *who, const uint8_t *m, size_t length);
 
-/* From the link's thread, when what NAS says has changed. */
+static void
+nas_format_operator(char *out, size_t size, const struct hakios_nas_state *state)
+{
+	snprintf(out, size, "%s", state->registered ? state->operator_name : "");
+	if (state->registered && state->operator_name[0] == 0 && state->mcc != 0) {
+		if (state->plmn_name[0] != 0 && state->plmn_mcc == state->mcc && state->plmn_mnc == state->mnc) {
+			snprintf(out, size, "%s", state->plmn_name);
+		} else {
+			snprintf(out, size, "%u %02u", state->mcc, state->mnc);
+		}
+	}
+}
+
+/* From the link's thread, when what NAS (subscription 1) says has changed. */
 static void
 nas_changed(__unused void *context, const struct hakios_nas_state *state)
 {
@@ -6432,46 +6502,49 @@ nas_changed(__unused void *context, const struct hakios_nas_state *state)
 		state = &no_sim;        /* (2026-12-16, issue #7) no card: no bars, name or 5G, whatever NAS said last */
 	}
 	cellular_registered = state->registered;
-	snprintf(cellular_operator, sizeof(cellular_operator), "%s", state->registered ? state->operator_name : "");
+	nas_format_operator(cellular_operator, sizeof(cellular_operator), state);
 	cellular_mcc = state->registered ? state->mcc : 0;
 	cellular_mnc = state->registered ? state->mnc : 0;
-	if (state->registered && state->operator_name[0] == 0 && state->mcc != 0) {
-		/*
-		 * (11-23) no name with the network (usual on LTE / NR). (2026-11-24, the user: detect it, don't write it in) the
-		 * name the MODEM gives for this network (Get PLMN Name: the SIM's service provider name or the network's own),
-		 * else "MCC MNC" -- 11-23's table of Swiss names is gone.
-		 */
-		if (state->plmn_name[0] != 0 && state->plmn_mcc == state->mcc && state->plmn_mnc == state->mnc) {
-			snprintf(cellular_operator, sizeof(cellular_operator), "%s", state->plmn_name);
-		} else {
-			snprintf(cellular_operator, sizeof(cellular_operator), "%u %02u", state->mcc, state->mnc);
-		}
-	}
 	cellular_bars = state->bars;
 	cellular_dbm = state->has_signal ? state->dbm : 0;
 	cellular_radio = state->has_signal ? state->radio_interface : 0;
 	wds_registered = state->registered;
 	wds_advance();          /* bind once, start the session once registered, retry if refused */
 	{
-		/*
-		 * (2026-12-15, late_registration_ims) IMS settings and the IMSA questions were sent only from the boot-time
-		 * step_nas loop, when the phone registered within its 90 s. On China Mobile registration can arrive minutes
-		 * after boot (weak signal: "-128 dBm, 0 bars" at 16:41, registered at 16:45 in the tester's run): the modem
-		 * never asked for the IMS data connection, "IMS settings sent" never appeared, IMS never came up and every
-		 * call ended "before the modem numbered it". Do it now, whenever the registration (re)appears.
-		 */
 		static bool was_registered;
 
-		/*
-		 * (only once step_nas's own wait is over: within it, the loop sends them itself at the registration, and the same
-		 * questions twice, or before the loop has opened what they go through, are not wanted on a phone where it worked)
-		 */
 		if (state->registered && !was_registered && nas_boot_done && !voice_ims_registered && ims_option()) {
 			call_probe_again();
 		}
 		was_registered = state->registered;
 	}
 	tell("mpss: nas: %s%s%s (%u-%u); signal %s%d dBm (%s): %u bars\n", state->registered ? "REGISTERED WITH A NETWORK" : "not registered",
+	    state->operator_name[0] ? ", network " : "", state->operator_name, state->mcc, state->mnc,
+	    state->has_signal ? "" : "none read, ", state->has_signal ? state->dbm : 0, radio_name(state->radio_interface), state->bars);
+}
+
+/* From the link's thread, when what NAS (subscription 2) says has changed. */
+static void
+nas2_changed(__unused void *context, const struct hakios_nas_state *state)
+{
+	static const struct hakios_nas_state no_sim;
+
+	nas2_changes++;
+	if (sim_absent) {
+		state = &no_sim;
+	}
+	cellular2_registered = state->registered;
+	nas_format_operator(cellular2_operator, sizeof(cellular2_operator), state);
+	cellular2_mcc = state->registered ? state->mcc : 0;
+	cellular2_mnc = state->registered ? state->mnc : 0;
+	cellular2_bars = state->bars;
+	cellular2_dbm = state->has_signal ? state->dbm : 0;
+	cellular2_radio = state->has_signal ? state->radio_interface : 0;
+	wds2_registered = state->registered;
+	if (cellular_data_slot_applied == 2) {
+		wds_advance();
+	}
+	tell("mpss: nas2: %s%s%s (%u-%u); signal %s%d dBm (%s): %u bars\n", state->registered ? "REGISTERED WITH A NETWORK" : "not registered",
 	    state->operator_name[0] ? ", network " : "", state->operator_name, state->mcc, state->mnc,
 	    state->has_signal ? "" : "none read, ", state->has_signal ? state->dbm : 0, radio_name(state->radio_interface), state->bars);
 }
@@ -6485,10 +6558,12 @@ void
 hakios_cell_nas_summary(char *out, size_t size)
 {
 	snprintf(out, size, "NAS %s%s, %s %d dBm, %d bars, network \"%s\", %u changes, asked %u answered %u, data session %s; 5G on this "
-	    "cell %u, kept from it %u (255: not told); SIM %s%s",
+	    "cell %u, kept from it %u (255: not told); SIM2 %s %s %d dBm %d bars; SIM %s%s",
 	    nas_opened ? "" : "(closed) ", nas.connected ? (cellular_registered ? "registered" : "NOT REGISTERED") : "NOT THERE",
 	    radio_name((uint8_t)cellular_radio), cellular_dbm, cellular_bars, cellular_operator, nas_changes, nas_polls, nas.answers,
-	    wds_registered ? "allowed" : "not allowed", hakios_nas_nr_available, hakios_nas_nr_restricted, sim_absent ? "out" : "in",
+	    wds_registered ? "allowed" : "not allowed", hakios_nas_nr_available, hakios_nas_nr_restricted,
+	    nas_sub2.connected ? (cellular2_registered ? "registered" : "unreg") : "off",
+	    radio_name((uint8_t)cellular2_radio), cellular2_dbm, cellular2_bars, sim_absent ? "out" : "in",
 	    modem_dead ? "; THE MODEM CRASHED" : "");
 }
 
@@ -7010,6 +7085,25 @@ ip4_string(char *to, size_t size, uint32_t address)
 	snprintf(to, size, "%u.%u.%u.%u", address >> 24, (address >> 16) & 0xff, (address >> 8) & 0xff, address & 0xff);
 }
 
+#define WDS_BIND_SUBSCRIPTION   0x00af
+
+static void
+wds_bind_subscription(uint32_t slot)
+{
+	uint8_t af[14] = { 0, 0x41, 0, WDS_BIND_SUBSCRIPTION & 0xff, WDS_BIND_SUBSCRIPTION >> 8, 7, 0, 0x01, 4, 0,
+		(uint8_t)(slot == 2 ? 2 : 1), 0, 0, 0 };
+
+	if (wds_port != NULL && wds_port_number != 0) {
+		qrtr_send(wds_port, wds_node, wds_port_number, af, sizeof(af));
+	}
+}
+
+static bool
+wds_active_registered(void)
+{
+	return cellular_data_slot_applied == 2 ? wds2_registered : wds_registered;
+}
+
 static void
 wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t port, const void *data, size_t length)
 {
@@ -7112,13 +7206,10 @@ wds_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
 		tell("mpss: wds: the client %s to mux %u of the embedded port (result %u, error %u); the session waits for registration%s\n",
 		    wds_bound ? "is bound" : "IS NOT BOUND", DATA_MUX, result, error, wds_bound ? "" : " (started all the same)");
 		{
-			/* as HyperOS (Android) sends before Set IP Family: WDS 0xaf (Bind Subscription) { TLV 0x01 = u32 1,
-			 * the primary subscription }.
+			/* as HyperOS (Android) sends before Set IP Family: WDS 0xaf (Bind Subscription) { TLV 0x01 = u32 1|2 }.
 			 * Missing this message, the modem answers every Start Network Interface with
 			 * QMI error 14 CALL_FAILED, call end reason 3 GENERIC_NO_SERVICE, CM 1042. */
-			static const uint8_t af[14] = { 0, 0x41, 0, 0xaf, 0, 7, 0, 0x01, 4, 0, 1, 0, 0, 0 };
-
-			qrtr_send(wds_port, wds_node, wds_port_number, af, sizeof(af));
+			wds_bind_subscription((uint32_t)cellular_data_slot_applied);
 		}
 		{
 			/* the client's IP family: IPv4 (WDS Set IP Family 0x4d), as MM does before starting */
@@ -7269,7 +7360,7 @@ wds_advance(void)
 	if (ipa_v55 && !ipa_driver_ready) {
 		static bool said;
 
-		if (wds_registered && !said) {
+		if (wds_active_registered() && !said) {
 			said = true;
 			printf("mpss: wds: registered; the session waits for the modem's IPA driver to take INIT_DRIVER\n");
 		}
@@ -7281,7 +7372,7 @@ wds_advance(void)
 	if (apn_asked_at != 0 && now_us() - apn_asked_at < 10000000ull) {
 		return;                 /* (the list of profiles is being read; without an answer: by the carrier's name alone) */
 	}
-	if (wds_registered && !wds_start_pending && now_us() - wds_last_try >= WDS_RETRY_US) {
+	if (wds_active_registered() && !wds_start_pending && now_us() - wds_last_try >= WDS_RETRY_US) {
 		if (__atomic_exchange_n(&wds_start_pending, true, __ATOMIC_SEQ_CST)) {
 			return;                 /* (the other thread is starting it) */
 		}
@@ -7328,7 +7419,11 @@ wds_send_start(void)
 		at += n;
 		at = wds_put_named_apn_tlvs(request, at);
 	} else if (apn_turn != 0) {
-		if (!apn_choose(&apn_list, cellular_iccid, cellular_mcc, cellular_mnc, apn_turn - 1, &choice)) {
+		const char *iccid = cellular_data_slot_applied == 2 ? cellular_iccid2 : cellular_iccid;
+		int mcc = cellular_data_slot_applied == 2 ? cellular2_mcc : cellular_mcc;
+		int mnc = cellular_data_slot_applied == 2 ? cellular2_mnc : cellular_mnc;
+
+		if (!apn_choose(&apn_list, iccid, mcc, mnc, apn_turn - 1, &choice)) {
 			apn_turn = 0;           /* all refused: from the default profile again */
 		} else if (choice.profile != 0) {
 			request[at++] = 0x31; request[at++] = 1; request[at++] = 0; request[at++] = choice.profile;
@@ -7458,7 +7553,7 @@ data_session_stop(const char *why)
 #define UIM_CHANGE_PROVISIONING_SESSION 0x0038
 #define UIM_GET_SLOT_STATUS     0x0047  /* (2026-12-15) the ICCID and the EID, for Settings' About */
 static volatile uint32_t sim_slot_ready;        /* the physical slot whose card is READY, found by uim_receive(); 0: none yet */
-static volatile bool sim_slot_switched, sim_provisioned, sim_register_again;
+static volatile bool sim_slot_switched, sim_provisioned, sim2_provisioned, sim_register_again;
 #define NAS_INITIATE_NETWORK_REGISTER 0x0022
 #define NAS_GET_SYSTEM_SELECTION_PREFERENCE 0x0034
 #define NAS_GET_SYSTEM_INFO     0x004d
@@ -7529,22 +7624,34 @@ uim_slot_status(const uint8_t *m, size_t length)
 	static unsigned without_eid;
 
 	if ((v = qmi_tlv(m, length, 0x10, &size)) != NULL && size >= 1) {
-		unsigned at = 1;
+		unsigned at = 1, present = 0;
 
 		for (unsigned slot = 0; slot < v[0] && at + 10 <= size; slot++) {
 			uint32_t card = (uint32_t)(v[at] | v[at + 1] << 8 | v[at + 2] << 16 | (uint32_t)v[at + 3] << 24);
 			uint32_t state = (uint32_t)(v[at + 4] | v[at + 5] << 8 | v[at + 6] << 16 | (uint32_t)v[at + 7] << 24);
+			unsigned logical = v[at + 8];
 			unsigned n = v[at + 9];
 
 			if (at + 10 + n > size) {
 				break;
 			}
-			if (card == 2 && state == 1 && n > 0 && cellular_iccid[0] == 0) {
-				bcd_digits(v + at + 10, n, cellular_iccid, sizeof(cellular_iccid));
-				tell("mpss: uim: the SIM's ICCID is %s (physical slot %u)\n", cellular_iccid[0] ? "known" : "NOT READABLE", slot + 1);
+			if (card == 2) {
+				present++;
+			}
+			if (card == 2 && state == 1 && n > 0) {
+				if (logical == 2 && cellular_iccid2[0] == 0) {
+					bcd_digits(v + at + 10, n, cellular_iccid2, sizeof(cellular_iccid2));
+					tell("mpss: uim: SIM 2 ICCID is %s (physical slot %u, logical %u)\n",
+					    cellular_iccid2[0] ? "known" : "NOT READABLE", slot + 1, logical);
+				} else if (logical != 2 && cellular_iccid[0] == 0) {
+					bcd_digits(v + at + 10, n, cellular_iccid, sizeof(cellular_iccid));
+					tell("mpss: uim: the SIM's ICCID is %s (physical slot %u, logical %u)\n",
+					    cellular_iccid[0] ? "known" : "NOT READABLE", slot + 1, logical);
+				}
 			}
 			at += 10 + n;
 		}
+		cellular_sim_count = (int)present;
 	}
 	if ((v = qmi_tlv(m, length, 0x12, &size)) != NULL && size >= 1) {
 		unsigned at = 1;
@@ -7602,10 +7709,12 @@ uim_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
 		static const char *const card_states[] = { "ABSENT", "PRESENT", "ERROR" };
 		static const char *const app_states[] = { "unknown", "detected", "PIN1 WANTED", "PUK1 wanted", "personalization", "PIN1 blocked",
 			"illegal", "READY" };
-		unsigned at = 8, slots = v[8], first_card = ~0u, primary_gw = (unsigned)(v[0] | v[1] << 8);
+		unsigned at = 8, slots = v[8], first_card = ~0u;
+		unsigned primary_gw = (unsigned)(v[0] | v[1] << 8), secondary_gw = (unsigned)(v[4] | v[5] << 8);
 		uint8_t ready_aid[1 + 32] = { 0 };     /* the AID (a length, then the bytes) of a READY USIM in logical slot 1 */
+		uint8_t ready_aid2[1 + 32] = { 0 };    /* the AID of a READY/detected USIM in logical slot 2 (dual-SIM) */
 
-		tell("mpss: uim: the primary GW application is slot %u application %u (0xff: none)\n", v[1], v[0]);
+		tell("mpss: uim: primary GW slot %u app %u, secondary GW slot %u app %u (0xff: none)\n", v[1], v[0], v[5], v[4]);
 		at = 9;
 		for (unsigned slot = 0; slot < slots && at + 6 <= size; slot++) {
 			unsigned card = v[at], apps = v[at + 5];
@@ -7632,6 +7741,10 @@ uim_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
 				if (slot == 0 && card == 1 && (state == 7 || state == 1) && (type == 2 || type == 1) && aid <= 32 && at + 7 + aid <= size) {
 					ready_aid[0] = (uint8_t)aid;
 					memcpy(ready_aid + 1, v + at + 7, aid);
+				}
+				if (slot == 1 && card == 1 && (state == 7 || state == 1) && (type == 2 || type == 1) && aid <= 32 && at + 7 + aid <= size) {
+					ready_aid2[0] = (uint8_t)aid;
+					memcpy(ready_aid2 + 1, v + at + 7, aid);
 				}
 				at += 7 + aid + 7;
 			}
@@ -7665,6 +7778,26 @@ uim_receive(__unused void *context, __unused uint32_t node, __unused uint32_t po
 			sim_provisioned = true;
 			tell("mpss: uim: THE USIM OF SLOT 1 IS MADE THE PRIMARY GW APPLICATION (AID of %u bytes; its state is looked at again)\n",
 			    ready_aid[0]);
+			qrtr_send(uim_port, uim_node, uim_port_number, pr, n);
+		}
+		/* Dual-SIM: activate secondary GW provisioning session (session type 2) for logical slot 2 when present */
+		if (secondary_gw == 0xffff && ready_aid2[0] != 0 && !sim2_provisioned && uim_port != NULL) {
+			uint8_t pr[7 + 5 + 3 + 2 + 32];
+			unsigned n = 0;
+
+			pr[n++] = 0; pr[n++] = 0x39; pr[n++] = 0;
+			pr[n++] = UIM_CHANGE_PROVISIONING_SESSION & 0xff; pr[n++] = UIM_CHANGE_PROVISIONING_SESSION >> 8;
+			pr[n++] = 0; pr[n++] = 0;
+			pr[n++] = 0x01; pr[n++] = 2; pr[n++] = 0; pr[n++] = 2; pr[n++] = 1;   /* secondary GW, activate */
+			pr[n++] = 0x10; pr[n++] = (uint8_t)(2 + ready_aid2[0]); pr[n++] = 0;
+			pr[n++] = 2;                    /* logical slot 2 */
+			pr[n++] = ready_aid2[0];
+			memcpy(pr + n, ready_aid2 + 1, ready_aid2[0]);
+			n += ready_aid2[0];
+			pr[5] = (uint8_t)(n - 7); pr[6] = (uint8_t)((n - 7) >> 8);
+			sim2_provisioned = true;
+			tell("mpss: uim: THE USIM OF SLOT 2 IS MADE THE SECONDARY GW APPLICATION (AID of %u bytes)\n",
+			    ready_aid2[0]);
 			qrtr_send(uim_port, uim_node, uim_port_number, pr, n);
 		}
 		if (first_card != 1 && sim_slot_ready > 1 && !sim_slot_switched && !option("modem_sim_switch_off") && uim_port != NULL) {
@@ -7781,7 +7914,7 @@ sim_probe_open(void)
 	}
 }
 
-/* (2026-12-15) the slot status asked (the ICCID and the EID: uim_slot_status()), every 10 s until the ICCID is known, 6 times at most */
+/* (2026-12-15) the slot status asked (the ICCID and the EID: uim_slot_status()), every 10 s until the ICCID(s) are known, 6 times at most */
 static void
 uim_ask_slots(void)
 {
@@ -7789,8 +7922,9 @@ uim_ask_slots(void)
 	static unsigned asked;
 	uint8_t question[7] = { 0, 0x47, 0, UIM_GET_SLOT_STATUS & 0xff, UIM_GET_SLOT_STATUS >> 8, 0, 0 };
 	uint64_t now = now_us();
+	bool need_iccid = cellular_iccid[0] == 0 || (cellular_sim_count >= 2 && cellular_iccid2[0] == 0);
 
-	if (cellular_iccid[0] != 0 || asked >= 6 || uim_port == NULL || uim_port_number == 0 ||
+	if (!need_iccid || asked >= 6 || uim_port == NULL || uim_port_number == 0 ||
 	    (asked_at != 0 && now - asked_at < 10000000ull)) {
 		return;
 	}
@@ -7839,9 +7973,14 @@ slot_receive(__unused void *context, uint32_t node, uint32_t port, const void *d
 	if (sim_absent) {
 		apn_turn = 0;                   /* (and its own APN: the default profile first) */
 		cellular_iccid[0] = 0;          /* (the next card has its own) */
+		cellular_iccid2[0] = 0;
+		cellular_sim_count = 0;
 	}
 	tell("mpss: uim: THE SIM IS %s\n", sim_absent ? "GONE: no bars, carrier or 5G shown" : "BACK");
 	nas_changed(NULL, &nas.state);
+	if (nas2_opened) {
+		nas2_changed(NULL, &nas_sub2.state);
+	}
 }
 
 static void
@@ -7927,7 +8066,7 @@ sim_probe_close(void)
 	}
 	uim_node = uim_port_number = nas2_node = nas2_port_number = 0;
 	sim_slot_ready = 0;
-	sim_slot_switched = sim_provisioned = sim_register_again = false;
+	sim_slot_switched = sim_provisioned = sim2_provisioned = sim_register_again = false;
 }
 
 /*
@@ -10913,11 +11052,14 @@ step_nas(void)
 		printf("mpss: %u: no port for DMS\n", step);
 		return false;
 	}
-	if (hakios_nas_client_open(&nas, &qrtr_ops, nas_changed, NULL) != 0) {
+	if (hakios_nas_client_open_sub(&nas, &qrtr_ops, 1, nas_changed, NULL) != 0) {
 		printf("mpss: %u: no port for NAS\n", step);
 		return false;
 	}
 	nas_opened = true;
+	if (!option("modem_sim2_off") && hakios_nas_client_open_sub(&nas_sub2, &qrtr_ops, 2, nas2_changed, NULL) == 0) {
+		nas2_opened = true;
+	}
 	if (!probed) {
 		sim_probe_open();
 	}
@@ -10965,6 +11107,9 @@ step_nas(void)
 		if (nas.connected) {
 			nas_polls += hakios_nas_client_poll(&nas) == 0;
 		}
+		if (nas2_opened && nas_sub2.connected) {
+			nas2_polls += hakios_nas_client_poll(&nas_sub2) == 0;
+		}
 		wds_advance();          /* bind / start / retry the data session on its own clock */
 		sleep_ms(1000);
 		if (nas.state.registered && nas.state.has_signal) {
@@ -10981,6 +11126,7 @@ step_nas(void)
 		}
 	}
 	cellular_up = nas.connected;
+	cellular2_up = nas2_opened && nas_sub2.connected;
 	nas_boot_done = true;   /* (from here a registration's arrival sends the IMS settings itself: nas_changed) */
 	sim_probe_close();
 	if (!keep) {
@@ -11099,14 +11245,27 @@ static uint64_t mode_retry_at;
 static bool
 cellular_mode_pending(void)
 {
-	return cellular_mode_effective(cellular_mode) != cellular_mode_applied && now_us() >= mode_retry_at;
+	return (cellular_mode_effective(cellular_mode) != cellular_mode_applied ||
+	    cellular_data_slot != cellular_data_slot_applied) && now_us() >= mode_retry_at;
 }
 
 static void
 cellular_mode_apply(void)
 {
 	int want = cellular_mode_effective(cellular_mode), was = cellular_mode_applied;
+	int want_slot = cellular_data_slot;
 
+	if (want_slot != cellular_data_slot_applied && (want_slot == 1 || want_slot == 2)) {
+		tell("mpss: mode: switching active data SIM slot %d -> %d\n", cellular_data_slot_applied, want_slot);
+		data_session_stop("data SIM switch");
+		apn_turn = 0;
+		cellular_data_slot_applied = want_slot;
+		wds_bind_subscription((uint32_t)want_slot);
+		if (data_wanted()) {
+			data_restart = true;
+			wds_advance();
+		}
+	}
 	if (want == was) {
 		if (want != 0 && (wds_up || cellular_data)) {
 			data_session_stop("came up all the same");     /* (a session that raced the stop) */
@@ -11207,6 +11366,8 @@ nas_thread(__unused void *parameter, __unused wait_result_t result)
 				cellular_no_service = 1;        /* (cellular_up stays: at 0 the status bar is no longer looked after) */
 				cellular_registered = cellular_bars = cellular_dbm = cellular_radio = 0;
 				cellular_operator[0] = 0;
+				cellular2_registered = cellular2_bars = cellular2_dbm = cellular2_radio = 0;
+				cellular2_operator[0] = 0;
 			}
 			sleep_ms(100);
 			continue;
@@ -11219,6 +11380,10 @@ nas_thread(__unused void *parameter, __unused wait_result_t result)
 		if (nas_opened && nas.connected) {
 			nas_polls += hakios_nas_client_poll(&nas) == 0;
 			nas_keep_registered();
+		}
+		if (nas2_opened && nas_sub2.connected) {
+			cellular2_up = 1;
+			nas2_polls += hakios_nas_client_poll(&nas_sub2) == 0;
 		}
 		for (unsigned ms = 0; ms < 2000 && nas_wanted && !cellular_mode_pending(); ms += 100) {
 			sleep_ms(100);
@@ -11255,6 +11420,10 @@ nas_stop(void)
 		hakios_nas_client_close(&nas);
 		nas_opened = false;
 	}
+	if (nas2_opened) {
+		hakios_nas_client_close(&nas_sub2);
+		nas2_opened = false;
+	}
 	if (dms_port != NULL) {
 		qrtr_close(dms_port);
 		dms_port = NULL;
@@ -11262,6 +11431,8 @@ nas_stop(void)
 	slot_watch_close();
 	rmtfs_stop();
 	cellular_up = cellular_registered = cellular_bars = cellular_dbm = cellular_radio = 0;
+	cellular2_up = cellular2_registered = cellular2_bars = cellular2_dbm = cellular2_radio = 0;
+	cellular2_operator[0] = 0;
 }
 
 /* ---- the steps, and their end ----------------------------------------------------------------------- */

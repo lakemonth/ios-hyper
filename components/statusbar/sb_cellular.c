@@ -74,7 +74,26 @@ typedef id (*entry_fn)(Class, SEL, long long, id, id, id, BOOL, BOOL, BOOL, BOOL
     BOOL);
 
 static id publisher;
-static char last_published[200];
+static char last_published[320];
+
+static id
+make_cellular_entry(Class entry_cls, SEL make, int registered, int bars, int radio, int dbm, const char *op, bool show_type)
+{
+	long long type = show_type ? (radio == 12 ? 10 : radio == 8 ? 6 : radio == 5 ? 4 : radio == 4 ? 3 : 6) : 0;
+	long long status = registered ? 5 : 3;
+	id name = nil, entry;
+
+	bars = bars < 0 ? 0 : bars > 4 ? 4 : bars;
+	if (registered && op[0] != 0) {
+		name = (id)CFStringCreateWithCString(kCFAllocatorDefault, op, kCFStringEncodingUTF8);
+	}
+	entry = ((entry_fn)objc_msgSend)(entry_cls, make, type, name, nil, nil, NO, NO, NO, NO, NO, status, NO, (long long)dbm,
+	    (long long)bars, NO);
+	if (name != nil) {
+		CFRelease((CFTypeRef)name);
+	}
+	return entry;
+}
 
 static void
 cellular_look(void)
@@ -83,8 +102,8 @@ cellular_look(void)
 	Class entry_cls = objc_getClass("STStatusBarDataCellularEntry");
 	SEL make = sel_registerName("entryWithType:stringValue:crossfadeStringValue:badgeStringValue:wifiCalling:callForwarding:"
 	    "showsSOSWhenDisabled:sosAvailable:isBootstrapCellular:status:lowDataMode:rawValue:displayValue:displayRawValue:");
-	char op[128], key[200];
-	id name = nil, entry;
+	char op[128], op2[128], key[320];
+	id entry, entry2 = nil;
 
 	if (pub_cls == Nil || entry_cls == Nil || !class_respondsToSelector(object_getClass((id)entry_cls), make)) {
 		static bool told;
@@ -100,12 +119,21 @@ cellular_look(void)
 	}
 	int registered = kint("kern.hakios.cellular_registered"), bars = kint("kern.hakios.cellular_bars");
 	int radio = kint("kern.hakios.cellular_radio"), dbm = kint("kern.hakios.cellular_dbm");
-	long long type = radio == 12 ? 10 : radio == 8 ? 6 : radio == 5 ? 4 : radio == 4 ? 3 : 6;
-	long long status = registered ? 5 : 3;
+	int sim_count = kint("kern.hakios.cellular_sim_count");
+	int data_slot = kint("kern.hakios.cellular_data_slot_applied");
+	int up2 = kint("kern.hakios.cellular2_up"), registered2 = kint("kern.hakios.cellular2_registered");
+	int bars2 = kint("kern.hakios.cellular2_bars"), radio2 = kint("kern.hakios.cellular2_radio");
+	int dbm2 = kint("kern.hakios.cellular2_dbm");
+	bool has_sim2 = up2 != 0 && (sim_count >= 2 || registered2 != 0);
+	bool type1 = !has_sim2 || data_slot != 2;
+	bool type2 = has_sim2 && data_slot == 2;
 
 	kstring("kern.hakios.cellular_operator", op, sizeof(op));
+	kstring("kern.hakios.cellular2_operator", op2, sizeof(op2));
 	bars = bars < 0 ? 0 : bars > 4 ? 4 : bars;
-	snprintf(key, sizeof(key), "%d %d %lld %s", registered, bars, type, op);
+	bars2 = bars2 < 0 ? 0 : bars2 > 4 ? 4 : bars2;
+	snprintf(key, sizeof(key), "%d %d %d %s | %d %d %d %d %s | %d", registered, bars, type1 ? radio : 0, op,
+	    has_sim2 ? 1 : 0, registered2, bars2, type2 ? radio2 : 0, op2, data_slot);
 	if (strcmp(key, last_published) == 0) {
 		return;
 	}
@@ -117,31 +145,37 @@ cellular_look(void)
 			return;
 		}
 	}
-	if (registered && op[0] != 0) {
-		name = (id)CFStringCreateWithCString(kCFAllocatorDefault, op, kCFStringEncodingUTF8);
-	}
-	entry = ((entry_fn)objc_msgSend)(entry_cls, make, type, name, nil, nil, NO, NO, NO, NO, NO, status, NO, (long long)dbm,
-	    (long long)bars, NO);
-	if (name != nil) {
-		CFRelease((CFTypeRef)name);
-	}
+	entry = make_cellular_entry(entry_cls, make, registered, bars, radio, dbm, op, type1);
 	if (entry == nil) {
 		sc_say("no entry made");
 		return;
 	}
+	if (has_sim2) {
+		entry2 = make_cellular_entry(entry_cls, make, registered2, bars2, radio2, dbm2, op2, type2);
+	}
 	((id (*)(id, SEL))objc_msgSend)(entry, sel_registerName("retain"));      /* (kept until the block has run) */
+	if (entry2 != nil) {
+		((id (*)(id, SEL))objc_msgSend)(entry2, sel_registerName("retain"));
+	}
 	strlcpy(last_published, key, sizeof(last_published));
 	void (^update)(id) = Block_copy(^(id data) {
 		SEL set = sel_registerName("setEntry:forKey:");
 
 		if (data != nil && class_respondsToSelector(object_getClass(data), set)) {
 			((void (*)(id, SEL, id, id))objc_msgSend)(data, set, entry, (id)CFSTR("cellularEntry"));
+			if (entry2 != nil) {
+				((void (*)(id, SEL, id, id))objc_msgSend)(data, set, entry2, (id)CFSTR("secondaryCellularEntry"));
+			}
 		}
 		((void (*)(id, SEL))objc_msgSend)(entry, sel_registerName("release"));
+		if (entry2 != nil) {
+			((void (*)(id, SEL))objc_msgSend)(entry2, sel_registerName("release"));
+		}
 	});
 	((void (*)(id, SEL, id))objc_msgSend)(publisher, sel_registerName("updateDataWithBlock:"), (id)(void *)update);
-	sc_say("published %s, %d bars, %s (radio %d, %d dBm)", registered ? "registered" : "searching", bars,
-	    op[0] ? op : "(no name)", radio, dbm);
+	sc_say("published SIM1 %s %d bars %s (radio %d, %d dBm); SIM2 %s %d bars %s (radio %d, %d dBm)",
+	    registered ? "reg" : "search", bars, op[0] ? op : "(no name)", radio, dbm,
+	    has_sim2 ? (registered2 ? "reg" : "search") : "off", bars2, op2[0] ? op2 : "(no name)", radio2, dbm2);
 }
 
 __attribute__((constructor))

@@ -379,20 +379,102 @@ from_about(void *ra)
 
 static void hook_about_page(void);
 
-/* the phone's second, empty SIM line (slot 2), as a dual-SIM iPhone with one SIM has it: no SIM in it */
+static int kernel_int(const char *name);
+static NSString *kernel_string(const char *name);
+static void kvc_try(id obj, NSString *key, id value);
+
+static BOOL
+sim2_present(void)
+{
+	return kernel_int("kern.hakios.cellular_sim_count") >= 2 || kernel_int("kern.hakios.cellular2_registered") != 0 ||
+	    kernel_string("kern.hakios.cellular_iccid2") != nil;
+}
+
+static id the_context, the_active;
+static id second_context(void);
+
+static int
+data_slot_active(void)
+{
+	int s = kernel_int("kern.hakios.cellular_data_slot");
+	if (s != 1 && s != 2) s = kernel_int("kern.hakios.cellular_data_slot_applied");
+
+	return s == 2 && sim2_present() ? 2 : 1;
+}
+
+static void
+sync_data_preferred(void)
+{
+	int active = data_slot_active();
+
+	if (the_context != nil && [the_context respondsToSelector:@selector(setUserDataPreferred:)]) {
+		kvc_try(the_context, @"userDataPreferred", @(active == 1));
+	}
+	if (sim2_present()) {
+		id ctx2 = second_context();
+		if (ctx2 != nil && [ctx2 respondsToSelector:@selector(setUserDataPreferred:)]) {
+			kvc_try(ctx2, @"userDataPreferred", @(active == 2));
+		}
+		if (the_active != nil) {
+			id target = active == 2 ? ctx2 : the_context;
+			id uuid = [target respondsToSelector:@selector(uuid)] ? [target performSelector:@selector(uuid)] : nil;
+			if ([uuid isKindOfClass:[NSUUID class]]) {
+				kvc_try(the_active, @"dataPreferred", uuid);
+			}
+		}
+	}
+}
+
+static void
+kernel_data_slot_set(int slot, const char *why)
+{
+	int want = (slot == 2 && sim2_present()) ? 2 : 1;
+	int was = kernel_int("kern.hakios.cellular_data_slot");
+
+	if (sysctlbyname("kern.hakios.cellular_data_slot", NULL, NULL, &want, sizeof(want)) != 0) {
+		say("%s: kern.hakios.cellular_data_slot %d -> %d NOT SET (%s)", why, was, want, strerror(errno));
+	} else {
+		say("%s: kern.hakios.cellular_data_slot %d -> %d", why, was, want);
+		sync_data_preferred();
+		notify_post("com.ioshyper.cellular.mode");
+	}
+}
+
+static BOOL
+is_slot2_context(id context)
+{
+	if (context == nil) return NO;
+	if ([context respondsToSelector:@selector(slotID)]) {
+		return ((long (*)(id, SEL))objc_msgSend)(context, @selector(slotID)) == 2;
+	}
+	return NO;
+}
+
+/* the phone's second SIM line (slot 2): present and ready when a second SIM is detected, otherwise empty */
 static id
 second_context(void)
 {
 	static id ctx;
 	Class cls = objc_getClass("CTXPCServiceSubscriptionContext");
+	BOOL present = sim2_present();
 
 	if (ctx == nil && cls != Nil && [cls respondsToSelector:@selector(contextWithSlot:)]) {
 		ctx = [((id (*)(id, SEL, long))objc_msgSend)(cls, @selector(contextWithSlot:), 2) retain];
+	}
+	if (ctx != nil) {
 		if ([ctx respondsToSelector:@selector(setIsSimPresent:)]) {
-			((void (*)(id, SEL, BOOL))objc_msgSend)(ctx, @selector(setIsSimPresent:), NO);
+			((void (*)(id, SEL, BOOL))objc_msgSend)(ctx, @selector(setIsSimPresent:), present);
 		}
 		if ([ctx respondsToSelector:@selector(setIsSimGood:)]) {
-			((void (*)(id, SEL, BOOL))objc_msgSend)(ctx, @selector(setIsSimGood:), NO);
+			((void (*)(id, SEL, BOOL))objc_msgSend)(ctx, @selector(setIsSimGood:), present);
+		}
+		if (present) {
+			if ([ctx respondsToSelector:@selector(setLabelID:)]) kvc_try(ctx, @"labelID", @"hakios-sim-2");
+			if ([ctx respondsToSelector:@selector(setLabel:)]) kvc_try(ctx, @"label", @"Secondary");
+			if ([ctx respondsToSelector:@selector(setUserDataPreferred:)]) {
+				kvc_try(ctx, @"userDataPreferred", @(data_slot_active() == 2));
+			}
+			if ([ctx respondsToSelector:@selector(setUserDefaultVoice:)]) kvc_try(ctx, @"userDefaultVoice", @NO);
 		}
 	}
 	return ctx;
@@ -450,6 +532,9 @@ w_bool(id self, SEL _cmd)
 {
 	struct watch *w = find_watch(self, _cmd);
 	BOOL r = w ? ((BOOL (*)(id, SEL))w->orig)(self, _cmd) : NO;
+	if (w && strcmp(w->sel, "isDualSimCapable") == 0 && sim2_present()) {
+		r = YES;
+	}
 	if (w && should_say(w, r ? 1 : 0)) say("-[%s %s] -> %s (call %d)", w->cls, w->sel, r ? "YES" : "NO", w->calls);
 	return r;
 }
@@ -615,15 +700,30 @@ make_active_contexts(void)
 		say("active contexts: no UUID or no initializer: not answered");
 		return;
 	}
-	id info = ((id (*)(id, SEL, id, id, long))objc_msgSend)([ci alloc], init3, uuid, @"hakios-sim-1", 1);
+	id info = [((id (*)(id, SEL, id, id, long))objc_msgSend)([ci alloc], init3, uuid, @"hakios-sim-1", 1) autorelease];
 	if (info == nil) return;
 	if ([info respondsToSelector:@selector(setLabelID:)]) kvc_try(info, @"labelID", @"hakios-sim-1");
 	if ([info respondsToSelector:@selector(setLabel:)]) kvc_try(info, @"label", @"Primary");
+	NSMutableArray *subs = [NSMutableArray arrayWithObject:info];
+	id data_uuid = uuid;
+	if (sim2_present()) {
+		id ctx2 = second_context();
+		id uuid2 = [ctx2 respondsToSelector:@selector(uuid)] ? [ctx2 performSelector:@selector(uuid)] : nil;
+		if ([uuid2 isKindOfClass:[NSUUID class]]) {
+			id info2 = [((id (*)(id, SEL, id, id, long))objc_msgSend)([ci alloc], init3, uuid2, @"hakios-sim-2", 2) autorelease];
+			if (info2 != nil) {
+				if ([info2 respondsToSelector:@selector(setLabelID:)]) kvc_try(info2, @"labelID", @"hakios-sim-2");
+				if ([info2 respondsToSelector:@selector(setLabel:)]) kvc_try(info2, @"label", @"Secondary");
+				[subs addObject:info2];
+				if (data_slot_active() == 2) data_uuid = uuid2;
+			}
+		}
+	}
 	the_active = [[cx alloc] init];
-	set_typed(the_active, "_subscriptions", @"subscriptions", @[ info ]);
-	set_typed(the_active, "_existingUserSubscriptions", @"existingUserSubscriptions", @[ info ]);
+	set_typed(the_active, "_subscriptions", @"subscriptions", subs);
+	set_typed(the_active, "_existingUserSubscriptions", @"existingUserSubscriptions", subs);
 	set_typed(the_active, "_voicePreferred", @"voicePreferred", uuid);
-	set_typed(the_active, "_dataPreferred", @"dataPreferred", uuid);
+	set_typed(the_active, "_dataPreferred", @"dataPreferred", data_uuid);
 	say("active contexts: %.300s", [[the_active description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
 }
 
@@ -649,13 +749,18 @@ make_subscription(void)
 		((void (*)(id, SEL, BOOL))objc_msgSend)(the_context, @selector(setIsSimGood:), YES);
 	}
 	if ([the_context respondsToSelector:@selector(setLabelID:)]) kvc_try(the_context, @"labelID", @"hakios-sim-1");
-	if ([the_context respondsToSelector:@selector(setUserDataPreferred:)]) kvc_try(the_context, @"userDataPreferred", @YES);
+	if ([the_context respondsToSelector:@selector(setUserDataPreferred:)]) kvc_try(the_context, @"userDataPreferred", @(data_slot_active() == 1));
 	if ([the_context respondsToSelector:@selector(setUserDefaultVoice:)]) kvc_try(the_context, @"userDefaultVoice", @YES);
 	if ([the_context respondsToSelector:@selector(setLabel:)]) kvc_try(the_context, @"label", @"Primary");
+	NSMutableArray *subs = [NSMutableArray arrayWithObject:the_context];
+	if (sim2_present()) {
+		id ctx2 = second_context();
+		if (ctx2 != nil) [subs addObject:ctx2];
+	}
 	the_info = [[info_cls alloc] init];
-	kvc_try(the_info, @"subscriptions", @[ the_context ]);
-	kvc_try(the_info, @"subscriptionsInUse", @[ the_context ]);
-	kvc_try(the_info, @"subscriptionsValid", @[ the_context ]);
+	kvc_try(the_info, @"subscriptions", subs);
+	kvc_try(the_info, @"subscriptionsInUse", subs);
+	kvc_try(the_info, @"subscriptionsValid", subs);
 	say("subscription: %.300s", [[the_info description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
 	make_active_contexts();
 }
@@ -784,11 +889,12 @@ make_equipment_response(void)
 	NSMutableArray *lines = [NSMutableArray arrayWithObject:info];
 	NSString *imei2 = kernel_string("kern.hakios.cellular_imei2");
 
-	/* the second line, as on a dual-SIM iPhone: slot 2, its own IMEI, no SIM (no ICCID) */
+	/* the second line, as on a dual-SIM iPhone: slot 2, its own IMEI and ICCID when SIM 2 is present */
 	if (imei2 != nil) {
 		id info2 = [[[infoC alloc] init] autorelease];
+		NSString *iccid2 = kernel_string("kern.hakios.cellular_iccid2");
 
-		fill_by_names(info2, imei2, nil, nil, nil);
+		fill_by_names(info2, imei2, iccid2, nil, nil);
 		@try {
 			[info2 setValue:@2 forKey:@"slotId"];
 			[lines addObject:info2];
@@ -869,6 +975,33 @@ answer_with(NSInvocation *inv, id value, BOOL sync)
 	return YES;
 }
 
+/* completion block taking only (NSError *): call it with nil */
+static BOOL
+answer_ok(NSInvocation *inv, BOOL sync)
+{
+	NSMethodSignature *sig = inv.methodSignature;
+	NSUInteger last = sig.numberOfArguments - 1;
+
+	if (last < 2 || strncmp([sig getArgumentTypeAtIndex:last], "@?", 2) != 0) {
+		return NO;
+	}
+	void (^done)(id) = nil;
+	[inv getArgument:&done atIndex:(NSInteger)last];
+	if (done == nil) {
+		return YES;
+	}
+	if (sync) {
+		done(nil);
+	} else {
+		void (^later)(id) = [done copy];
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+			later(nil);
+			[later release];
+		});
+	}
+	return YES;
+}
+
 - (void)forwardInvocation:(NSInvocation *)inv
 {
 	const char *name = sel_getName(inv.selector);
@@ -879,12 +1012,27 @@ answer_with(NSInvocation *inv, id value, BOOL sync)
 		answered = answer_with(inv, the_info, sync);
 	} else if (strcmp(name, "getCurrentDataSubscriptionContext:") == 0 ||
 	    strcmp(name, "getPreferredDataSubscriptionContext:") == 0) {
-		answered = answer_with(inv, the_context, sync);
+		id data_ctx = (data_slot_active() == 2 && sim2_present() && second_context() != nil) ? second_context() : the_context;
+		answered = answer_with(inv, data_ctx, sync);
+	} else if (strcmp(name, "setPreferredDataSubscriptionContext:completion:") == 0 ||
+	    strcmp(name, "setActiveUserDataSelection:completion:") == 0) {
+		__unsafe_unretained id req_ctx = nil;
+		if (inv.methodSignature.numberOfArguments > 2) {
+			[inv getArgument:&req_ctx atIndex:2];
+		}
+		int slot = is_slot2_context(req_ctx) ? 2 : 1;
+		kernel_data_slot_set(slot, name);
+		answered = answer_ok(inv, sync);
 	} else if (strcmp(name, "getActiveContexts:") == 0) {
 		answered = the_active != nil && answer_with(inv, the_active, sync);
 	} else if (strcmp(name, "getSIMStatus:completion:") == 0) {
-		/* CoreTelephony's kCTSIMSupportSIMStatusReady is this very string */
-		answered = answer_with(inv, @"kCTSIMSupportSIMStatusReady", sync);
+		__unsafe_unretained id req_ctx = nil;
+		if (inv.methodSignature.numberOfArguments > 2) {
+			[inv getArgument:&req_ctx atIndex:2];
+		}
+		NSString *status = (is_slot2_context(req_ctx) && !sim2_present()) ? @"kCTSIMSupportSIMStatusNotInserted" :
+		    @"kCTSIMSupportSIMStatusReady";
+		answered = answer_with(inv, status, sync);
 	} else if (strcmp(name, "getActivationPolicyState:") == 0) {
 		answered = answer_with(inv, make_policy_state(), sync);
 	} else if (strcmp(name, "sendRequest:completionHandler:") == 0 && inv.methodSignature.numberOfArguments > 2) {
@@ -1449,15 +1597,28 @@ my_spec_set(id self, SEL _cmd, id value, id specifier)
  * yet (not registered), the original asks as before.
  */
 static NSString *
-modem_operator(void)
+modem_operator_slot(int slot)
 {
 	char name[64] = "";
 	size_t n = sizeof(name) - 1;
+	const char *key = slot == 2 ? "kern.hakios.cellular2_operator" : "kern.hakios.cellular_operator";
 
-	if (sysctlbyname("kern.hakios.cellular_operator", name, &n, NULL, 0) != 0 || name[0] == 0) {
+	if (sysctlbyname(key, name, &n, NULL, 0) != 0 || name[0] == 0) {
 		return nil;
 	}
 	return [NSString stringWithUTF8String:name];
+}
+
+static NSString *
+modem_operator(void)
+{
+	return modem_operator_slot(1);
+}
+
+static NSString *
+modem_operator_for(id context)
+{
+	return modem_operator_slot(is_slot2_context(context) ? 2 : 1);
 }
 
 static void (*orig_copy_operator)(id, SEL, id, id);
@@ -1469,7 +1630,7 @@ static id (*orig_get_localized_operator)(id, SEL, id, id *);
 static void
 answer_operator(SEL _cmd, void (*orig)(id, SEL, id, id), id self, id context, void (^completion)(id, id))
 {
-	NSString *name = modem_operator();
+	NSString *name = modem_operator_for(context);
 	static int said_op;
 
 	if (said_op++ < 6) {
@@ -1493,7 +1654,7 @@ static void my_copy_abbreviated_operator(id self, SEL _cmd, id c, id done) { ans
 static id
 my_get_operator(id self, SEL _cmd, id c, id *error)
 {
-	NSString *name = modem_operator();
+	NSString *name = modem_operator_for(c);
 
 	say("%s -> %s", sel_getName(_cmd), name ? name.UTF8String : "(none: CommCenter asked)");
 	if (name == nil) return orig_get_operator(self, _cmd, c, error);
@@ -1504,7 +1665,7 @@ my_get_operator(id self, SEL _cmd, id c, id *error)
 static id
 my_get_localized_operator(id self, SEL _cmd, id c, id *error)
 {
-	NSString *name = modem_operator();
+	NSString *name = modem_operator_for(c);
 
 	say("%s -> %s", sel_getName(_cmd), name ? name.UTF8String : "(none: CommCenter asked)");
 	if (name == nil) return orig_get_localized_operator(self, _cmd, c, error);
@@ -1603,7 +1764,7 @@ static id
 my_cache_carrier_name(id self, SEL _cmd, id context)
 {
 	id theirs = orig_cache_carrier_name(self, _cmd, context);
-	NSString *mine = bundle_carrier_name ?: modem_operator();
+	NSString *mine = is_slot2_context(context) ? modem_operator_slot(2) : (bundle_carrier_name ?: modem_operator());
 	static int said_cn;
 
 	if (said_cn++ < 4) say("About: carrierName: CommCenter's %s, ours %s", theirs ? [[theirs description] UTF8String] : "nil",
@@ -1626,7 +1787,7 @@ static id
 my_reg_operator_name(id self, SEL _cmd, id context)
 {
 	id theirs = orig_reg_operator_name(self, _cmd, context);
-	NSString *mine = modem_operator();
+	NSString *mine = modem_operator_for(context);
 
 	return mine ?: theirs;
 }
@@ -1636,21 +1797,32 @@ static BOOL done_about;
 static id (*orig_sim_status)(id, SEL, id);
 static BOOL (*orig_should_show_sim)(id, SEL, id);
 
-/* the second line's SIM status: "not inserted" (CoreTelephony's own constant) */
+/* the second line's SIM status: Ready when SIM 2 is present, otherwise "not inserted" */
 static id
 my_sim_status(id self, SEL _cmd, id context)
 {
 	static int said;
 	id r;
 
-	if (context != nil && context == second_context()) {
-		NSString **not_in = (NSString **)dlsym(RTLD_DEFAULT, "kCTSIMSupportSIMStatusNotInserted");
+	if (context != nil && (context == second_context() || is_slot2_context(context))) {
+		if (sim2_present()) {
+			NSString **ready = (NSString **)dlsym(RTLD_DEFAULT, "kCTSIMSupportSIMStatusReady");
 
-		r = not_in != NULL ? *not_in : @"kCTSIMSupportSIMStatusNotInserted";
+			r = ready != NULL ? *ready : @"kCTSIMSupportSIMStatusReady";
+		} else {
+			NSString **not_in = (NSString **)dlsym(RTLD_DEFAULT, "kCTSIMSupportSIMStatusNotInserted");
+
+			r = not_in != NULL ? *not_in : @"kCTSIMSupportSIMStatusNotInserted";
+		}
 		if (said++ < 4) say("About: SIM status of the second line: %s", [r UTF8String]);
 		return r;
 	}
 	r = orig_sim_status(self, _cmd, context);
+	if (r == nil && context != nil) {
+		NSString **ready = (NSString **)dlsym(RTLD_DEFAULT, "kCTSIMSupportSIMStatusReady");
+
+		r = ready != NULL ? *ready : @"kCTSIMSupportSIMStatusReady";
+	}
 	if (said++ < 4) say("About: SIM status of line 1: %s", r ? [[r description] UTF8String] : "nil");
 	return r;
 }
@@ -1675,8 +1847,8 @@ my_sim_hw(id self, SEL _cmd, id context, id *error)
 	static int said;
 	Class cls;
 
-	if (context != nil && context == second_context() && from_about(__builtin_return_address(0)) &&
-	    (cls = objc_getClass("CTSimHardwareInfo")) != Nil) {
+	if (context != nil && (context == second_context() || is_slot2_context(context)) && !sim2_present() &&
+	    from_about(__builtin_return_address(0)) && (cls = objc_getClass("CTSimHardwareInfo")) != Nil) {
 		id info = [[[cls alloc] init] autorelease];
 
 		@try {
@@ -1689,7 +1861,22 @@ my_sim_hw(id self, SEL _cmd, id context, id *error)
 		if (said++ < 2) say("About: SIM hardware of the second line answered (type 2)");
 		return info;
 	}
-	return orig_sim_hw(self, _cmd, context, error);
+	id r = orig_sim_hw(self, _cmd, context, error);
+	if (r == nil && context != nil && (sim2_present() || !is_slot2_context(context)) &&
+	    (cls = objc_getClass("CTSimHardwareInfo")) != Nil) {
+		id info = [[[cls alloc] init] autorelease];
+
+		@try {
+			[info setValue:@1 forKey:@"hardwareType"];
+		} @catch (NSException *e) {
+			return r;
+		}
+		if (error != NULL) *error = nil;
+		if (said++ < 4) say("About: SIM hardware of %s answered (type 1, physical)",
+		    is_slot2_context(context) ? "line 2" : "line 1");
+		return info;
+	}
+	return r;
 }
 
 /* the equipment-info cache's line count, as the About page asks it: 2 when the second IMEI is known */
@@ -2134,9 +2321,10 @@ statusbar_republish(void)
 	static id publisher;
 	Class pub_cls = objc_getClass("STStatusBarOverridesStatusDomainPublisher");
 	Class entry_cls = objc_getClass("STStatusBarDataCellularEntry");
-	char op[128] = "";
-	size_t n = sizeof(op) - 1;
+	char op[128] = "", op2[128] = "";
+	size_t n = sizeof(op) - 1, n2 = sizeof(op2) - 1;
 	int registered = 0, bars = 0, radio = 0, dbm = 0, up = 0;
+	int up2 = 0, registered2 = 0, bars2 = 0, radio2 = 0, dbm2 = 0;
 	size_t k = sizeof(int);
 
 	if (pub_cls == Nil || entry_cls == Nil || orig_cell_entry == NULL) {
@@ -2151,8 +2339,18 @@ statusbar_republish(void)
 	k = sizeof(int); sysctlbyname("kern.hakios.cellular_radio", &radio, &k, NULL, 0);
 	k = sizeof(int); sysctlbyname("kern.hakios.cellular_dbm", &dbm, &k, NULL, 0);
 	sysctlbyname("kern.hakios.cellular_operator", op, &n, NULL, 0);
-	long long type = radio == 12 ? 10 : radio == 8 ? 6 : radio == 5 ? 4 : radio == 4 ? 3 : 6;
+	k = sizeof(int); sysctlbyname("kern.hakios.cellular2_up", &up2, &k, NULL, 0);
+	k = sizeof(int); sysctlbyname("kern.hakios.cellular2_registered", &registered2, &k, NULL, 0);
+	k = sizeof(int); sysctlbyname("kern.hakios.cellular2_bars", &bars2, &k, NULL, 0);
+	k = sizeof(int); sysctlbyname("kern.hakios.cellular2_radio", &radio2, &k, NULL, 0);
+	k = sizeof(int); sysctlbyname("kern.hakios.cellular2_dbm", &dbm2, &k, NULL, 0);
+	sysctlbyname("kern.hakios.cellular2_operator", op2, &n2, NULL, 0);
+	BOOL has_sim2 = up2 != 0 && sim2_present();
+	int data_slot = data_slot_active();
+	long long type1 = (!has_sim2 || data_slot != 2) ? (radio == 12 ? 10 : radio == 8 ? 6 : radio == 5 ? 4 : radio == 4 ? 3 : 6) : 0;
+	long long type2 = (has_sim2 && data_slot == 2) ? (radio2 == 12 ? 10 : radio2 == 8 ? 6 : radio2 == 5 ? 4 : radio2 == 4 ? 3 : 6) : 0;
 	bars = bars < 0 ? 0 : bars > 4 ? 4 : bars;
+	bars2 = bars2 < 0 ? 0 : bars2 > 4 ? 4 : bars2;
 	if (publisher == nil) {
 		publisher = [[pub_cls alloc] init];
 		if (publisher == nil) {
@@ -2160,22 +2358,34 @@ statusbar_republish(void)
 		}
 	}
 	NSString *name = registered && op[0] != 0 ? [NSString stringWithUTF8String:op] : nil;
-	id entry = my_cell_entry(entry_cls, cell_entry_sel, type, name, nil, nil, NO, NO, NO, NO, NO, registered ? 5 : 3, NO,
+	id entry = my_cell_entry(entry_cls, cell_entry_sel, type1, name, nil, nil, NO, NO, NO, NO, NO, registered ? 5 : 3, NO,
 	    (long long)dbm, (long long)bars, NO);
 	if (entry == nil) {
 		return;
 	}
+	id entry2 = nil;
+	if (has_sim2) {
+		NSString *name2 = registered2 && op2[0] != 0 ? [NSString stringWithUTF8String:op2] : nil;
+		entry2 = my_cell_entry(entry_cls, cell_entry_sel, type2, name2, nil, nil, NO, NO, NO, NO, NO, registered2 ? 5 : 3, NO,
+		    (long long)dbm2, (long long)bars2, NO);
+	}
 	[entry retain];
+	if (entry2 != nil) [entry2 retain];
 	id update = [[^(id data) {
 		SEL set = sel_registerName("setEntry:forKey:");
 
 		if (data != nil && [data respondsToSelector:set]) {
 			((void (*)(id, SEL, id, id))objc_msgSend)(data, set, entry, @"cellularEntry");
+			if (entry2 != nil) {
+				((void (*)(id, SEL, id, id))objc_msgSend)(data, set, entry2, @"secondaryCellularEntry");
+			}
 		}
 		[entry release];
+		if (entry2 != nil) [entry2 release];
 	} copy] autorelease];
 	((void (*)(id, SEL, id))objc_msgSend)(publisher, sel_registerName("updateDataWithBlock:"), update);
-	say("status bar: cellular entry published again (network type %s)", data_switch_on() ? "shown" : "hidden");
+	say("status bar: cellular entry published again (network type %s, dual-SIM %s)", data_switch_on() ? "shown" : "hidden",
+	    has_sim2 ? "yes" : "no");
 }
 
 static void
