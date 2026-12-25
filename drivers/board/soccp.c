@@ -931,11 +931,11 @@ soccp_log_pd_caps(void)
 			}
 			say("soccp: fastchg: pdo%u min=%u mV max=%u mV ma=%u mA flags=%#x\n",
 			    i, e[0], e[1], e[2], e[3]);
-			if (e[3] == 0x3 && e[1] >= 10000 && e[1] <= 12000 && e[2] >= 3000) {
+			if ((e[3] & 0x3) == 0x3 && e[1] >= 10000 && e[1] <= 12000 && e[2] >= 3000) {
 				pps5_min_mv = e[0];
 				pps5_max_mv = e[1];
 				pps5_max_ma = e[2];
-			} else if (e[3] == 0x3 && e[1] >= 19000 && e[2] >= 3000) {
+			} else if ((e[3] & 0x3) == 0x3 && e[1] >= 19000 && e[2] >= 3000) {
 				pps20_min_mv = e[0];
 				pps20_max_mv = e[1];
 				pps20_max_ma = e[2];
@@ -960,10 +960,13 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 	static bool qc_requested;
 	static bool qc_blocked;
 	static bool qc12_tried;
+	static bool qc12_active;
+	static bool qc12_defer_logged;
 	static bool wls_seen;
 	static unsigned wls_poll_cnt;
-	static unsigned wls_plug_poll;
 	static unsigned wls_clr_cnt;
+	static unsigned wls_last_log_cnt;
+	static unsigned wls_miss_cnt;
 	static uint32_t peak_mw;
 	static unsigned last_hist_dump_sec;
 	static bool cp_active;
@@ -1040,7 +1043,11 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			qc_requested = false;
 			qc_blocked = false;
 			qc12_tried = false;
+			qc12_active = false;
+			qc12_defer_logged = false;
 			wls_clr_cnt = 0;
+			wls_last_log_cnt = 0;
+			wls_miss_cnt = 0;
 			cp_active = false;
 			cp_blocked = false;
 			cp_stalls = 0;
@@ -1051,7 +1058,6 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			last_fcc_ma = 0;
 			fcc_fails = 0;
 			peak_mw = 0;
-			wls_plug_poll = 0;
 			pps5_min_mv = pps5_max_mv = pps5_max_ma = 0;
 			pps20_min_mv = pps20_max_mv = pps20_max_ma = 0;
 		}
@@ -1113,10 +1119,16 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		}
 		cp_blocked = false;
 		cp_stalls = 0;
+		hv_requested = false;
+		hv_blocked = false;
 		qc_requested = false;
 		qc_blocked = false;
 		qc12_tried = false;
+		qc12_active = false;
+		qc12_defer_logged = false;
 		wls_clr_cnt = 0;
+		wls_last_log_cnt = 0;
+		wls_miss_cnt = 0;
 		hakios_chg_on_plug();
 		(void)mca_write_u8(MCA_PROP_INPUT_SUSPEND, 0);
 		(void)mca_write_u8(MCA_PROP_CHG_ENABLE, 1);
@@ -1125,30 +1137,32 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		last_fcc_ma = 0;
 		fcc_fails = 0;
 		peak_mw = 0;
-		wls_plug_poll = 0;
 		chg_hist_add("r=%u plug v=%u i=%u type=%u pd=%u", round, vbus_mv, ibus_ma, chg_type, pd_type);
 	}
 	was_plugged = true;
 
 	/*
-	 * In ios-log-new7, Xiaomi 30W wireless pad appeared as online=1, vbus~10980 mV, pd=0,
-	 * bypassing the !plugged telemetry branch. Probe nu1671@34 (read-only) during pd=0 sessions.
+	 * In ios-log-new7..new9, Xiaomi 30W wireless pad appeared as online=1, vbus~10980 mV, pd=0,
+	 * bypassing the !plugged telemetry branch. Poll nu1671@34 every 1 s during pd=0 sessions
+	 * so INT_LO clears promptly instead of waiting 15 s (5 * 3 s).
 	 */
-	if (pd_type == 0 && (edge || round == 0 || ++wls_plug_poll >= 5)) {
-		char wsnap[96] = { 0 };
-		wls_plug_poll = 0;
+	if (pd_type == 0 && (wls_seen || edge || round == 0 || ++wls_miss_cnt >= 5)) {
+		char wsnap[128] = { 0 };
+		wls_miss_cnt = 0;
 		if (hakios_wls_probe_snap("wls_vbus", wsnap, sizeof(wsnap))) {
 			if (!wls_seen || edge || round == 0) {
 				chg_hist_add("r=%u wv %s", round, wsnap);
-			} else if (round % 12 == 0) {
+				wls_last_log_cnt = 0;
+			} else if (++wls_last_log_cnt >= 10) {
+				wls_last_log_cnt = 0;
 				chg_hist_add("r=%u wt %s", round, wsnap);
 			}
 			if (fastchg_wls_clr && strnstr(wsnap, "m=1 ", sizeof(wsnap)) != NULL &&
 			    strnstr(wsnap, "i=0000 ", sizeof(wsnap)) == NULL) {
 				char csnap[96] = { 0 };
 				bool cok = hakios_wls_clear_int(csnap, sizeof(csnap));
-				if (wls_clr_cnt < 4) {
-					chg_hist_add("r=%u wc=%d %s", round, cok, csnap);
+				if (wls_clr_cnt < 6 || (wls_clr_cnt % 10 == 0)) {
+					chg_hist_add("r=%u wc=%d n=%u %s", round, cok, wls_clr_cnt, csnap);
 				}
 				wls_clr_cnt++;
 			}
@@ -1212,17 +1226,21 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		}
 
 		if (abort_why != NULL) {
-			chg_hist_add("r=%u CP_EXIT(%s) v=%u i=%u r0b=%#x r11=%#x", round, abort_why, vbus_mv, ibus_ma, r0b, r11);
-			say("soccp: cp2to1: EXIT (%s) vbus=%u ibus=%u bq=%d/%d/%d r0b=%#x r11=%#x\n",
-			    abort_why, vbus_mv, ibus_ma, bmv, bma, btc, r0b, r11);
+			bool fault_exit = (strnstr(abort_why, "fault", 20) != NULL ||
+			    strnstr(abort_why, "safety", 20) != NULL);
+			uint32_t safe_mv = fault_exit ? 5000u : 9000u;
+			chg_hist_add("r=%u CP_EXIT(%s) v=%u i=%u r0b=%#x r11=%#x ->%umV",
+			    round, abort_why, vbus_mv, ibus_ma, r0b, r11, safe_mv);
+			say("soccp: cp2to1: EXIT (%s) vbus=%u ibus=%u bq=%d/%d/%d r0b=%#x r11=%#x -> %umV/3A\n",
+			    abort_why, vbus_mv, ibus_ma, bmv, bma, btc, r0b, r11, safe_mv);
 			(void)hakios_cp_enable(false);
 			cp_active = false;
 			cp_blocked = true;
 			hakios_chg_dump_fault(abort_why);
 			(void)mca_write_u32(MCA_PROP_USB_ICL, 3000);
-			(void)mca_write_u32(MCA_PROP_CHG_CURRENT, 4000);
-			last_fcc_ma = 4000;
-			(void)mca_write_u32(MCA_PROP_PD_SET_FIXED_VOLT, 9000);
+			(void)mca_write_u32(MCA_PROP_CHG_CURRENT, 3000);
+			last_fcc_ma = 3000;
+			(void)mca_write_u32(MCA_PROP_PD_SET_FIXED_VOLT, safe_mv);
 			return;
 		}
 
@@ -1277,6 +1295,9 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 				if (v0 > 9600u) {
 					v0 = 9600u;
 				}
+				if (pps5_max_mv > 0 && v0 > pps5_max_mv) {
+					v0 = pps5_max_mv;
+				}
 				uint32_t i0 = 2000u;
 				/* Lower PMIC buck ICL to 1000 mA (per DTB buck_icl_fcc_curr=[1000,3000]) before PPS voltage check */
 				(void)mca_write_u32(MCA_PROP_USB_ICL, 1000);
@@ -1323,8 +1344,8 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 					hakios_chg_dump_fault("cp2to1 enable failed");
 				}
 				(void)mca_write_u32(MCA_PROP_USB_ICL, 3000);
-				(void)mca_write_u32(MCA_PROP_CHG_CURRENT, 4000);
-				last_fcc_ma = 4000;
+				(void)mca_write_u32(MCA_PROP_CHG_CURRENT, 3000);
+				last_fcc_ma = 3000;
 				cp_blocked = true;
 				chg_hist_add("r=%u CP_ABORT", round);
 				say("soccp: cp2to1: aborted, falling back to 9V/3A buck\n");
@@ -1395,9 +1416,11 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			bool w_pd = mca_write_u32(MCA_PROP_PD_SELECT_PPS, pps_req);
 			say("soccp: fastchg: request PPS 5800 mV/%u mA -> %d\n", fastchg_pps_ma, w_pd);
 		} else if (target_mv >= 7500) {
-			int b_mv = 0, b_tc = 0;
+			int b_mv = 0, b_ma = 0, b_tc = 0;
 			bool gate_on = hakios_chg_ovpgate_on();
-			bool batt_ok = hakios_chg_safe_for_hv(&b_mv, &b_tc);
+			bool batt_ok = hakios_bq_live(&b_mv, &b_ma, &b_tc)
+			    ? (b_mv >= 3200 && b_mv < 4420 && b_tc >= 5 && b_tc <= 43)
+			    : hakios_chg_safe_for_hv(&b_mv, &b_tc);
 			if (!gate_on) {
 				if (round <= 3 || edge) {
 					say("soccp: fastchg: HV %u mV deferred (sc8585 OVPGATE/VUSB_OVP 14V not confirmed)\n",
@@ -1461,9 +1484,11 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		}
 	} else if (fastchg_qc && !qc_blocked && !edge && pd_type != 11 && vbus_mv >= 4000 && vbus_mv < 7500) {
 		/* Xiaomi USB-A 45W (MDY-10-EX) / QC / HVDCP 9V attempt via MCA_PROP_QC_VOLT (0x2013) */
-		int b_mv = 0, b_tc = 0;
+		int b_mv = 0, b_ma = 0, b_tc = 0;
 		bool gate_on = hakios_chg_ovpgate_on();
-		bool batt_ok = hakios_chg_safe_for_hv(&b_mv, &b_tc);
+		bool batt_ok = hakios_bq_live(&b_mv, &b_ma, &b_tc)
+		    ? (b_mv >= 3200 && b_mv < 4420 && b_tc >= 5 && b_tc <= 43)
+		    : hakios_chg_safe_for_hv(&b_mv, &b_tc);
 		if (!gate_on) {
 			chg_hist_add("r=%u QC9V_defer no_ovpgate", round);
 			say("soccp: fastchg: QC 9V deferred (sc8585 OVPGATE/VUSB_OVP 14V not confirmed)\n");
@@ -1519,16 +1544,21 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 	} else if (fastchg_qc12 && qc_requested && !qc12_tried && pd_type != 11 &&
 	    chg_type == 4 && vbus_mv >= 7500 && vbus_mv < 10000) {
 		/* Safe 1-shot QC 12V probe (2V below sc8585 VUSB_OVP=14V), auto-rollback to 9V on drop */
-		int b_mv = 0, b_tc = 0;
-		if (hakios_chg_ovpgate_on() && hakios_chg_safe_for_hv(&b_mv, &b_tc) && b_mv < 4300 && b_tc <= 40) {
+		int b_mv = 0, b_ma = 0, b_tc = 0;
+		bool gate_on = hakios_chg_ovpgate_on();
+		bool batt_live = hakios_bq_live(&b_mv, &b_ma, &b_tc);
+		bool batt_ok = batt_live
+		    ? (b_mv >= 3200 && b_mv < 4420 && b_tc >= 5 && b_tc <= 43)
+		    : hakios_chg_safe_for_hv(&b_mv, &b_tc);
+		if (gate_on && batt_ok && b_mv < 4300 && b_tc <= 40) {
 			bool w12 = mca_write_u32(MCA_PROP_QC_VOLT, 12000);
 			uint32_t vchk = 0, ichk = 0;
 			bool ok_chk = false;
 			uint32_t vchk_mv = 0, ichk_ma = 0;
 
 			qc12_tried = true;
-			say("soccp: fastchg: probe QC 12V (0x2013, type=%u v=%d t=%d) -> %d\n",
-			    chg_type, b_mv, b_tc, w12);
+			say("soccp: fastchg: probe QC 12V (0x2013, type=%u v=%d t=%d live=%d) -> %d\n",
+			    chg_type, b_mv, b_tc, batt_live, w12);
 			if (w12) {
 				for (int k = 0; k < 8; k++) {
 					delay_for_interval(250, NSEC_PER_MSEC);
@@ -1545,6 +1575,7 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 					chg_hist_add("r=%u QC12_DROP v=%u rb=%d", round, vchk_mv, rb);
 					say("soccp: fastchg: QC 12V dropped (%u mV); rolled back to 9V (%d)\n", vchk_mv, rb);
 				} else if (ok_chk && vchk_mv >= 10500) {
+					qc12_active = true;
 					chg_hist_add("r=%u QC12_LOCK v=%u i=%u", round, vchk_mv, ichk_ma);
 					say("soccp: fastchg: QC 12V LOCKED! vbus=%u mV ibus=%u mA\n", vchk_mv, ichk_ma);
 					hakios_chg_dump_fault("QC 12V locked snapshot");
@@ -1556,9 +1587,29 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			} else {
 				chg_hist_add("r=%u QC12_WRITE_FAIL", round);
 			}
+		} else if (!qc12_defer_logged) {
+			qc12_defer_logged = true;
+			chg_hist_add("r=%u QC12_defer g=%d v=%d t=%d live=%d", round, gate_on, b_mv, b_tc, batt_live);
+			say("soccp: fastchg: QC 12V deferred (gate=%d v=%d mV t=%d C live=%d)\n",
+			    gate_on, b_mv, b_tc, batt_live);
 		}
 		fastchg_next_poll_ms = 3000;
-	} else if (vbus_mv >= 7500 || (pd_type != 11 && qc_blocked)) {
+	} else if (qc12_active) {
+		/* Monitor active QC 12V session and step back to 9V on high voltage/temp or drop */
+		int b_mv = 0, b_ma = 0, b_tc = 0;
+		bool batt_live = hakios_bq_live(&b_mv, &b_ma, &b_tc);
+		bool batt_safe = batt_live
+		    ? (b_mv < 4350 && b_tc <= 42)
+		    : hakios_chg_safe_for_hv(&b_mv, &b_tc);
+		if (!batt_safe || !ok_vbus || vbus_mv < 7000) {
+			bool rb = mca_write_u32(MCA_PROP_QC_VOLT, 9000);
+			qc12_active = false;
+			chg_hist_add("r=%u QC12_EXIT v=%u b=%d t=%d rb=%d", round, vbus_mv, b_mv, b_tc, rb);
+			say("soccp: fastchg: QC 12V exit -> 9V (vbus=%u bq=%d/%d rb=%d)\n",
+			    vbus_mv, b_mv, b_tc, rb);
+		}
+		fastchg_next_poll_ms = 3000;
+	} else if (!wls_seen && pd_type != 0 && (vbus_mv >= 7500 || (pd_type != 11 && qc_blocked))) {
 		fastchg_next_poll_ms = 3000;
 	}
 }
