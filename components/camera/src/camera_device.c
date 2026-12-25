@@ -945,7 +945,19 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 				if (out->handler != NULL) {
 					CFRelease(out->handler);
 				}
-				out->handler = h != NULL ? (void *)CFRetain(h) : NULL;
+				if (h != NULL && h != kCFNull && CFGetTypeID(h) != CFNullGetTypeID() &&
+				    ((void * const *)h)[2] != NULL) {
+					out->handler = (void *)CFRetain(h);
+				} else {
+					if (h != NULL) {
+						static unsigned bad_h_logs;
+						if (bad_h_logs++ < 8) {
+							say("%s: ignoring invalid PixelBufferHandler (%p, type %lu)",
+							    out->name, h, (unsigned long)CFGetTypeID(h));
+						}
+					}
+					out->handler = NULL;
+				}
 			}
 		}
 		free(keys);
@@ -1256,12 +1268,16 @@ nv12_render(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			uint8_t *u = uvp + (size_t)(row / 2) * uvs;
 
 			/* (a row of (width + 1) / 2 pairs: planes_drawable() checked that much) */
+			bool do_wb = fabsf(nv_gain[0] - 1.0f) > 0.005f || fabsf(nv_gain[1] - 1.0f) > 0.005f ||
+			    fabsf(nv_gain[2] - 1.0f) > 0.005f;
 			for (uint32_t x = 0; x < width; x += 2) {
 				uint32_t c = isp->turned ? (width >= x + 2 ? width - 2 - x : 0) : x;
-				float cb, cr;
+				float cx = s.x0 + (c + 1.0f) * sx - 0.5f, cb, cr;
 
-				nv12_c(&s, s.x0 + (c + 1.0f) * sx - 0.5f, cy, &cb, &cr);
-				nv12_wb(nv12_y(&s, s.x0 + (c + 1.0f) * sx - 0.5f, cy), &cb, &cr);
+				nv12_c(&s, cx, cy, &cb, &cr);
+				if (do_wb) {
+					nv12_wb(nv12_y(&s, cx, cy), &cb, &cr);
+				}
 				u[x] = nv12_clamp((cb - 128) * ca + 128);
 				u[x + 1] = nv12_clamp((cr - 128) * ca + 128);
 			}
@@ -1581,8 +1597,23 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 
 	job.nv12 = frame_is_nv12(f);    /* (ispcam1: the kernel ISP's picture, only scaled here: never the RAW GPU kernel) */
 #ifdef HAKIOS_IOS27
-	/* (2026-12-01) the moving picture on the GPU (src/gpu_isp.c); a photograph, BGRA, or a GPU that cannot: the processor's */
-	if (!job.still && !job.nv12 && pf != PF_BGRA && gpu_isp_render(isp, f, (const uint8_t *)f, pb, width, height, pf == PF_420V)) {
+	/* (2026-12-01) moving picture on the GPU (src/gpu_isp.c); single-scaler preview uses 2-slot async pipeline */
+	bool gpu_done = false;
+	if (!job.still && !job.nv12 && pf != PF_BGRA) {
+		if (out == &s->out[0] && !s->out[1].enabled) {
+			int pr = gpu_isp_pipeline_step(isp, f, (const uint8_t *)f, pb, width, height, pf == PF_420V);
+
+			if (pr == GISP_PIPE_PRIMED) {
+				CVPixelBufferUnlockBaseAddress(pb, 0);
+				CFRelease(pb);
+				return true;
+			}
+			gpu_done = (pr == GISP_PIPE_OK);
+		} else {
+			gpu_done = gpu_isp_render(isp, f, (const uint8_t *)f, pb, width, height, pf == PF_420V);
+		}
+	}
+	if (gpu_done) {
 		job.done = job.pieces;
 	} else
 #endif
@@ -1628,8 +1659,18 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	}
 
 	CMTime pts = CMClockMakeHostTimeFromSystemUnits(f->time);
+	CFTypeRef handler = out->handler;
 
-	((pixel_buffer_handler)out->handler)(pb, pts);
+	if (handler == NULL || handler == kCFNull || CFGetTypeID(handler) == CFNullGetTypeID() ||
+	    ((void * const *)handler)[2] == NULL) {
+		say("%s: skipping invalid handler (%p) on frame %llu", out->name, handler,
+		    (unsigned long long)f->sequence);
+		CVPixelBufferRelease(pb);
+		return false;
+	}
+	CFRetain(handler);
+	((pixel_buffer_handler)handler)(pb, pts);
+	CFRelease(handler);
 	/*
 	 * The moving picture's buffers are kept for HELD frames after they are given. The preview's pool
 	 * would otherwise hand a buffer straight back -- the graph lets go of it as soon as it has passed
@@ -1908,9 +1949,18 @@ static void
 load_tuning(struct isp *isp, const struct hakios_camera_frame *f)
 {
 	char chip[sizeof(f->chip) + 1] = "", path[96];
+	const char *role = f->sensor == 2 ? "front" : f->sensor == 3 ? "ultra" : NULL;
 
 	for (size_t i = 0; i < sizeof(f->chip) && f->chip[i] != '\0'; i++) {
 		chip[i] = (char)tolower((unsigned char)f->chip[i]);
+	}
+	if (role != NULL) {
+		snprintf(path, sizeof(path), "/hakios/fw/camera-%s_%s.isp", chip, role);
+		if (isp_load_tuning(isp, path)) {
+			say("the %s (%s)'s colour tuning from %s: %u colour matrices' lights, %u lens shadings'", f->chip, role, path,
+			    isp->tuning->ccm.lights, isp->tuning->lsc.lights);
+			return;
+		}
 	}
 	snprintf(path, sizeof(path), "/hakios/fw/camera-%s.isp", chip);
 	if (isp_load_tuning(isp, path)) {
@@ -2009,8 +2059,8 @@ worker(void *context)
 	bool switched = false;
 	unsigned stale = 0;     /* (another camera's frames since the switch asked at the open) */
 	unsigned reopens = 0;   /* (12-03) the device closed and opened again after a fault of the kernel's (see reopen_after_fault) */
-	float lux = -1, cct = -1;
-	uint64_t taken = 0, work = 0, work_frames = 0;
+	float lux = -1, cct = -1, tuned_lux = -1, tuned_cct = -1;
+	uint64_t taken = 0, work = 0, work_meas = 0, work_af = 0, work_deliv = 0, work_frames = 0;
 	struct af af = { 0 };
 	int device = open(HAKIOS_CAMERA_DEVICE, O_RDWR), failures = 0;
 
@@ -2201,9 +2251,20 @@ worker(void *context)
 			isp_measure(&isp, f, raw, &st);
 			isp_awb(&isp, f, &st);
 		}
+		uint64_t t_meas = mach_absolute_time();
 		if (f->sensor != tuned_for) {
 			tuned_for = f->sensor;
 			load_tuning(&isp, f);
+			tuned_lux = -1;
+			tuned_cct = -1;
+			lux = -1;
+			cct = -1;
+			isp.asked = false;
+			isp.asked_wait = 0;
+			isp.asked_lines = 0;
+			isp.asked_gain = 0;
+			isp.asked_frame_lines = 0;
+			isp.digital = 1.0f;
 			/* (12-03: another sensor -- the ultra wide and back -- its lens where the kernel puts it, the search anew) */
 			memset(&af, 0, sizeof(af));
 		}
@@ -2213,7 +2274,11 @@ worker(void *context)
 		 */
 		lux = lux < 0 ? lux_index(&isp, f) : lux * 0.9f + lux_index(&isp, f) * 0.1f;
 		cct = cct < 0 ? colour_temperature(&isp) : cct * 0.97f + colour_temperature(&isp) * 0.03f;
-		isp_tune(&isp, lux, cct);
+		if (tuned_lux < 0 || fabsf(lux - tuned_lux) >= 0.5f || fabsf(cct - tuned_cct) >= 15.0f) {
+			isp_tune(&isp, lux, cct);
+			tuned_lux = lux;
+			tuned_cct = cct;
+		}
 		isp.asked_zoom = s->zoom;
 #ifdef HAKIOS_IOS27
 		isp.zoom = s->camera->front ? s->zoom : f->sensor == SENSOR_ULTRA ? fmaxf(1.0f, s->zoom * ULTRA_TO_WIDE / BACK_BASE_ZOOM) :
@@ -2223,6 +2288,16 @@ worker(void *context)
 #endif
 		isp.turned = f->upside_down;
 		if (!nv12 && isp_ae(&isp, f, &st, &c)) {
+			static uint32_t ae_log_sensor = ~0u;
+			static unsigned ae_log_cnt;
+			if (ae_log_sensor != f->sensor) {
+				ae_log_sensor = f->sensor;
+				ae_log_cnt = 0;
+			}
+			if (ae_log_cnt++ < 5) {
+				say("ae: s=%u mean=%.1f bright=%u -> lines=%u gain=0x%x(u=0x%x max=0x%x) fl=%u dig=%.2f",
+				    f->sensor, st.mean[1], st.bright, c.a, c.b, f->gain_unity, f->gain_max, c.c, isp.digital);
+			}
 			(void)write(device, &c, sizeof(c));
 		}
 		if (s->af_now) {
@@ -2232,7 +2307,9 @@ worker(void *context)
 			af.now = true;
 			af.sweep = true;
 		}
+		uint64_t t_af0 = mach_absolute_time();
 		af_frame(device, &af, f, raw, s->af_window, s->af_locked);
+		uint64_t t_af1 = mach_absolute_time();
 		s->frames++;
 		taken++;
 
@@ -2284,7 +2361,11 @@ worker(void *context)
 			CFRelease(metadata);
 		}
 		/* (popsicle, 2026-11-25) the white balance's way and the time a frame takes here, for the first frames and every 30th */
-		work += mach_absolute_time() - work_began;
+		uint64_t t_end = mach_absolute_time();
+		work += t_end - work_began;
+		work_meas += t_meas - work_began;
+		work_af += t_af1 - t_af0;
+		work_deliv += t_end - t_af1;
 		work_frames++;
 		if (taken <= 5 || taken == 10 || taken == 20 || taken % 30 == 0) {
 			static mach_timebase_info_data_t tb;
@@ -2292,14 +2373,16 @@ worker(void *context)
 			if (tb.denom == 0) {
 				mach_timebase_info(&tb);
 			}
+			double scale = (double)tb.numer / tb.denom / 1e6 / work_frames;
 			say("awb: the %s's frame %llu (%llu taken): gains R %.2f B %.2f on their way to %.2f %.2f (grey world %.2f %.2f of %u %%, nearly "
-			    "grey %.2f %.2f of %u %%, weight %.2f); levels %.0f %.0f %.0f; %.0f ms of work a frame", s->camera->name, f->sequence,
-			    taken, isp.wb[0], isp.wb[2], isp.wb_to[0], isp.wb_to[1], st.grey[0] > 0 ? 1 / st.grey[0] : 0,
-			    st.grey[1] > 0 ? 1 / st.grey[1] : 0, st.cells ? (unsigned)(st.grey_cells * 100ull / st.cells) : 0,
-			    st.neutral[0] > 0 ? 1 / st.neutral[0] : 0, st.neutral[1] > 0 ? 1 / st.neutral[1] : 0,
-			    st.cells ? (unsigned)(st.neutral_cells * 100ull / st.cells) : 0, isp.wb_neutral, st.mean[0], st.mean[1], st.mean[2],
-			    (double)(work / work_frames) * tb.numer / tb.denom / 1e6);
-			work = work_frames = 0;
+			    "grey %.2f %.2f of %u %%, weight %.2f); levels %.0f %.0f %.0f; %.1f ms/f (meas %.1f af %.1f deliv %.1f)",
+			    s->camera->name, f->sequence, taken, isp.wb[0], isp.wb[2], isp.wb_to[0], isp.wb_to[1],
+			    st.grey[0] > 0 ? 1 / st.grey[0] : 0, st.grey[1] > 0 ? 1 / st.grey[1] : 0,
+			    st.cells ? (unsigned)(st.grey_cells * 100ull / st.cells) : 0, st.neutral[0] > 0 ? 1 / st.neutral[0] : 0,
+			    st.neutral[1] > 0 ? 1 / st.neutral[1] : 0, st.cells ? (unsigned)(st.neutral_cells * 100ull / st.cells) : 0,
+			    isp.wb_neutral, st.mean[0], st.mean[1], st.mean[2], work * scale, work_meas * scale, work_af * scale,
+			    work_deliv * scale);
+			work = work_meas = work_af = work_deliv = work_frames = 0;
 		}
 		if (s->frames == 1 || s->frames % 300 == 0) {
 			say("frame %llu: exposure %.1f ms, gain %.1fx, digital %.2fx, green %.0f above black; white balance R %.2f "
@@ -2307,6 +2390,9 @@ worker(void *context)
 			    (double)f->gain / f->gain_unity, isp.digital, st.mean[1], isp.wb[0], isp.wb[2], lux, cct);
 		}
 	}
+#ifdef HAKIOS_IOS27
+	gpu_isp_flush();
+#endif
 	frame_free(buffer);
 	close(device);
 	if (isp.tuning != NULL) {
@@ -2565,7 +2651,11 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	pthread_mutex_init(&s->metadata_lock, NULL);
 	s->torch = -1;
 	s->min_fps = 2;
-	s->zoom = 1;
+#ifdef HAKIOS_IOS27
+	s->zoom = camera->front ? 1.0f : BACK_BASE_ZOOM;
+#else
+	s->zoom = 1.0f;
+#endif
 	s->af_window[0] = s->af_window[1] = 0.3f;
 	s->af_window[2] = s->af_window[3] = 0.7f;
 	s->max_fps = 30;

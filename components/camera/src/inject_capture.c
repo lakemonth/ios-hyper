@@ -48,6 +48,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -923,6 +924,9 @@ capture_init(void)
 	camera = access("/dev/hakios-camera", F_OK) == 0;
 	if (torch < 0 && !camera) {
 		return;                 /* neither a flashlight (torch=3) nor a camera (cam=5) in the kernel: Apple's code */
+	}
+	if (camera && access("/private/var/tmp/camera-gpu-wc", F_OK) != 0) {
+		setenv("TU_CACHED_MAP", "1", 0);
 	}
 	_dyld_register_func_for_add_image(image_added);
 }

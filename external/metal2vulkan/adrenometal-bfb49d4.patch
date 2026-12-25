@@ -1325,7 +1325,7 @@ index b0e4293..483e9e3 100644
   if(error)*error=nil;return YES;
  }
  - (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error {
-@@ -6297,7 +7122,17 @@ static void fillBaseLimits(id device);
+@@ -6297,7 +7122,19 @@ static void fillBaseLimits(id device);
   NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,pointer,length,options,context?releaseBlock:nullptr,context);
   if(!handle) {
    if(context)(void)(__bridge_transfer id)context;
@@ -1340,7 +1340,9 @@ index b0e4293..483e9e3 100644
 +   if(copied.fetch_add(1)<4)fprintf(stderr,"metal2vulkan: %s no-copy buffer of %lu bytes refused: a copy instead\n",getprogname(),(unsigned long)length);
 +   NBBuffer *copy=[NBBuffer new];copy.handle=handle;copy.options=options;return (id<MTLBuffer>)copy;
 +  }
-+  NBLOG(@"native-metal: no-copy buffer refused: %@",why);return nil;
++  static std::atomic<unsigned> refusedLog;unsigned n=refusedLog.fetch_add(1);
++  if(n<4||(n%64)==0)NBLOG(@"native-metal: no-copy buffer refused (%u): %@",n+1,why);
++  return nil;
   }
   gNoCopyAll++;if(context)gNoCopyMade++;
   NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;buffer.wrapped=pointer;

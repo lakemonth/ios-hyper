@@ -60,8 +60,8 @@ static vm_offset_t vbat_tlmm;
 #define SC8581_REG_BAT_OVP      0x01    /* bit 7: DIS (0=en); [4:0]: (mV - 4450) / 25 (0x08 = 4650 mV) */
 #define SC8581_REG_VUSB_OVP     0x03    /* bit 7: VUSB_OVP_DIS (0=enabled); [3:0]: 0x0f=6.5V, 0x03=14.0V */
 #define SC8581_VUSB_OVP_14V     0x03    /* matches popsicle-hyperos.dtb usb-ovp-threshold[1]=14000 mV */
-#define SC8581_REG_VBUS_OVP     0x05    /* [7:2]: VBUS_OVP (2:1: 7000+n*100 mV), [1:0]: OUT_OVP (4800+n*100 mV) */
-#define SC8581_VBUS_OVP_2TO1    0xca    /* 12.0V VBUS_OVP (0x32<<2) | 5.0V OUT_OVP (0x02) */
+#define SC8581_REG_VBUS_OVP     0x05    /* sc8585 [5:2]: VBUS_OVP (4:1:15000+n*800, 2:1:7500+n*400 mV), [1:0]: OUT_OVP */
+#define SC8581_VBUS_OVP_2TO1    0x2e    /* sc8585 2:1: 11.9V VBUS_OVP (0x0b<<2=0x2c) | 5.0V OUT_OVP (0x02) */
 #define SC8581_REG_BUS_OCP      0x06    /* bit 7: DIS (0=en); [4:0]: (mA - 2500) / 250 (0x08 = 4500 mA) */
 #define SC8581_REG_CTRL         0x0b    /* bit 3: OVPGATE, bit 4: WPCGATE, bit 5: ACDRV_MANUAL, bit 7: CHG_EN */
 #define SC8581_REG_MODE         0x0e    /* bit 7: WD, bit 3: REG_RST (self-clearing), [2:0]: 0=4:1 1=2:1 2=1:1 */
@@ -915,7 +915,7 @@ hakios_cp_prep_2to1(void)
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_MODE, 0x07, 0x01) &&         /* 2:1 fwd mode */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_BAT_OVP, 0x9f, 0x08) &&      /* BAT_OVP en, 4650 mV */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VUSB_OVP, 0x8f, SC8581_VUSB_OVP_14V) && /* 14.0V */
-	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VBUS_OVP, 0xff, SC8581_VBUS_OVP_2TO1) && /* 12.0V/5.0V */
+	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VBUS_OVP, 0x3f, SC8581_VBUS_OVP_2TO1) && /* 11.9V/5.0V */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_BUS_OCP, 0x9f, 0x08) &&      /* BUS_OCP en, 4.5A */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_CTRL, 0x38, 0x38) &&         /* gates on, CHG_EN unchanged (0) */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_ADC_CTRL, 0x80, 0x80);       /* ADC_EN=1 */
@@ -936,7 +936,7 @@ hakios_cp_prep_2to1(void)
 	bool ok = w &&
 	    ((r01 & 0x9f) == 0x08) &&
 	    ((r03 & 0x8f) == SC8581_VUSB_OVP_14V) &&
-	    (r05 == SC8581_VBUS_OVP_2TO1) &&
+	    ((r05 & 0x3f) == SC8581_VBUS_OVP_2TO1) &&
 	    ((r06 & 0x9f) == 0x08) &&
 	    ((r0b & 0xb8) == 0x38) &&
 	    ((r0e & 0x87) == 0x01) &&
@@ -966,7 +966,7 @@ hakios_cp_enable(bool on)
 		(void)i2c_read_regs_bus(&bus, "sc8585@6e", SC8585_ADDR, SC8581_REG_OVPGATE_STS, &r0f, 1);
 		lck_mtx_unlock(&a94000_lock);
 		if ((r0e & 0x07) != 0x01 || (r03 & 0x8f) != SC8581_VUSB_OVP_14V ||
-		    r05 != SC8581_VBUS_OVP_2TO1 || (r06 & 0x9f) != 0x08 || (r0f & 0x80) == 0) {
+		    (r05 & 0x3f) != SC8581_VBUS_OVP_2TO1 || (r06 & 0x9f) != 0x08 || (r0f & 0x80) == 0) {
 			say("vbat: sc8585@6e REFUSE CHG_EN=1 (r03=%#x r05=%#x r06=%#x r0e=%#x r0f=%#x)\n",
 			    r03, r05, r06, r0e, r0f);
 			return false;

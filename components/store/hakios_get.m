@@ -1186,11 +1186,12 @@ static int auth_diag_lines;
 	 * sf=143465-19,29 and l=zh-Hans-CN, causing US content and HTTP 400 on search/suggestions.
 	 * Rewrite /v1/{editorial,catalog}/us -> /cn whenever the storefront is China Mainland (143465-*).
 	 */
-	if (isCNFront && ([path rangeOfString:@"^/v1/(editorial|catalog)/us(/|$)" options:NSRegularExpressionSearch].location != NSNotFound)) {
+	if (isCNFront && ([path rangeOfString:@"^/v1/(editorial|catalog|recommendations)/us(/|$)" options:NSRegularExpressionSearch].location != NSNotFound)) {
 		NSURLComponents *pcomps = [NSURLComponents componentsWithURL:m.URL resolvingAgainstBaseURL:NO];
 		if (pcomps != nil && pcomps.path != nil) {
 			NSString *newPath = [pcomps.path stringByReplacingOccurrencesOfString:@"/editorial/us" withString:@"/editorial/cn"];
 			newPath = [newPath stringByReplacingOccurrencesOfString:@"/catalog/us" withString:@"/catalog/cn"];
+			newPath = [newPath stringByReplacingOccurrencesOfString:@"/recommendations/us" withString:@"/recommendations/cn"];
 			if (![newPath isEqualToString:pcomps.path]) {
 				static int cn_path_logs;
 				if (cn_path_logs++ < 12) {
@@ -1215,7 +1216,7 @@ static int auth_diag_lines;
 				if ([it.name isEqualToString:@"l"]) {
 					foundL = YES;
 					NSString *v = it.value ?: @"";
-					if (v.length == 0 || [v hasPrefix:@"en"] || [v hasPrefix:@"EN"]) {
+					if (v.length == 0 || [v rangeOfString:@"zh" options:NSCaseInsensitiveSearch].location == NSNotFound) {
 						items[i] = [NSURLQueryItem queryItemWithName:@"l" value:@"zh-Hans-CN"];
 						changed = YES;
 					}
@@ -1254,8 +1255,8 @@ static int auth_diag_lines;
 			NSString *tok = [auth hasPrefix:@"Bearer "] ? [auth substringFromIndex:7] : auth;
 			NSArray *ps = [tok componentsSeparatedByString:@"."];
 			NSString *shown = ps.count >= 2 ? [NSString stringWithFormat:@"%@.%@.<sig>", ps[0], ps[1]] : @"(not-jwt)";
-			say_get(@"authdiag: %@?%@ -- len %lu jwt %@ al=%@ sf=%@", m.URL.path,
-			    m.URL.query ?: @"", (unsigned long)tok.length, shown, al, sf);
+			say_get(@"authdiag: al=%@ sf=%@ %@ -- len %lu jwt %@ q=%@", al, sf,
+			    m.URL.path, (unsigned long)tok.length, shown, m.URL.query ?: @"");
 		}
 	}
 	_tries++;

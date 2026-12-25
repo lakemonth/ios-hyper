@@ -2933,11 +2933,12 @@ static id
 new_query_items(id self, SEL _cmd, id client, id profile, id version, id cookies, id account, id front)
 {
 	entered[COUNT_queryItems]++;
-	id items = old_query_items(self, _cmd, client, profile, version, cookies, account, front);
+	id use_front = prefer_storefront(front);
+	id items = old_query_items(self, _cmd, client, profile, version, cookies, account, use_front);
 	char one[64], two[160];
 
 	say("hakios: store: BAG QUERY profile %s, storefront %s -> %s\n", text_of(profile, one, sizeof(one)),
-	    text_of(front, two, sizeof(two)), items != NULL ? "items" : "(nil)");
+	    text_of(use_front, two, sizeof(two)), items != NULL ? "items" : "(nil)");
 	return items;
 }
 

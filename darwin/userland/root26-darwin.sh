@@ -1048,7 +1048,7 @@ NACSH
 chmod 755 "$T/bin/nac-bridge-init.sh"
 cat > "$T/bin/store-lang-cache-reset-once.sh" <<'SLRST'
 #!/var/jb/bin/sh
-MARK=/private/var/hakios/store-lang-cache-v2.done
+MARK=/private/var/hakios/store-lang-cache-v3.done
 [ -f "$MARK" ] && exit 0
 mkdir -p /private/var/hakios
 rm -rf /private/var/mobile/Library/Caches/com.apple.AppStore \
@@ -1056,13 +1056,18 @@ rm -rf /private/var/mobile/Library/Caches/com.apple.AppStore \
        /private/var/mobile/Library/Caches/com.apple.jetpackassetd \
        /private/var/mobile/Library/Caches/com.apple.amsaccountsd \
        /private/var/mobile/Library/Caches/com.apple.AppleMediaServices \
-       /private/var/mobile/Library/Caches/JetPackResourceBundles
+       /private/var/mobile/Library/Caches/JetPackResourceBundles \
+       /private/var/mobile/Library/HTTPStorages/com.apple.AppStore* \
+       /private/var/mobile/Library/HTTPStorages/com.apple.amsaccountsd* \
+       /private/var/mobile/Library/HTTPStorages/com.apple.appstored*
+rm -f /private/var/mobile/Library/Preferences/com.apple.AppStore.plist
 for d in /private/var/mobile/Containers/Data/Application/*/Library/Caches/com.apple.AppStore \
-         /private/var/mobile/Containers/Data/Application/*/Library/Caches/JetPackResourceBundles; do
-	[ -d "$d" ] && rm -rf "$d"
+         /private/var/mobile/Containers/Data/Application/*/Library/Caches/JetPackResourceBundles \
+         /private/var/mobile/Containers/Data/Application/*/Library/HTTPStorages/com.apple.AppStore*; do
+	[ -e "$d" ] && rm -rf "$d"
 done
 : > "$MARK"
-echo "hakios: store-lang-cache-v2: cleared App Store catalog and JetPackResourceBundles caches (accounts untouched)" > /dev/console 2>/dev/null || true
+echo "hakios: store-lang-cache-v3: cleared App Store/AMS caches & HTTPStorages (accounts untouched)" > /dev/console 2>/dev/null || true
 SLRST
 chmod 755 "$T/bin/store-lang-cache-reset-once.sh"
 { echo "/var/jb/bin/sh /hakios/bin/store-reset-once.sh"; echo "/var/jb/bin/sh /hakios/bin/store-lang-cache-reset-once.sh"; echo "/var/jb/bin/sh /hakios/bin/nac-bridge-init.sh"; echo "/usr/local/sapd >> /var/sapd.log &"; [ -f "$T/bin/redwood_anisetted" ] && echo "/var/jb/bin/sh /hakios/bin/anisetted-keepalive.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
