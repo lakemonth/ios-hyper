@@ -1179,8 +1179,33 @@ static int auth_diag_lines;
 	NSString *front = [m valueForHTTPHeaderField:@"X-Apple-Store-Front"], *path = m.URL.path ?: @"";
 	BOOL badFront = (front != nil && front.length > 0 &&
 	    [front rangeOfString:@"^\\d{6}-" options:NSRegularExpressionSearch].location == NSNotFound);
+	BOOL isCNFront = ([front hasPrefix:@"143465-"] || (badFront && hakios_text_chinese()));
 
-	if (hakios_text_chinese() && ([path containsString:@"/cn/"] || [path hasSuffix:@"/cn"] || [front hasPrefix:@"143465-"] || badFront)) {
+	/*
+	 * In ios-log-new12, AppStore sent /v1/editorial/us/... and /v1/catalog/us/... while carrying
+	 * sf=143465-19,29 and l=zh-Hans-CN, causing US content and HTTP 400 on search/suggestions.
+	 * Rewrite /v1/{editorial,catalog}/us -> /cn whenever the storefront is China Mainland (143465-*).
+	 */
+	if (isCNFront && ([path rangeOfString:@"^/v1/(editorial|catalog)/us(/|$)" options:NSRegularExpressionSearch].location != NSNotFound)) {
+		NSURLComponents *pcomps = [NSURLComponents componentsWithURL:m.URL resolvingAgainstBaseURL:NO];
+		if (pcomps != nil && pcomps.path != nil) {
+			NSString *newPath = [pcomps.path stringByReplacingOccurrencesOfString:@"/editorial/us" withString:@"/editorial/cn"];
+			newPath = [newPath stringByReplacingOccurrencesOfString:@"/catalog/us" withString:@"/catalog/cn"];
+			if (![newPath isEqualToString:pcomps.path]) {
+				static int cn_path_logs;
+				if (cn_path_logs++ < 12) {
+					say_get(@"cn-path: %@ -> %@", pcomps.path, newPath);
+				}
+				pcomps.path = newPath;
+				if (pcomps.URL != nil) {
+					m.URL = pcomps.URL;
+					path = newPath;
+				}
+			}
+		}
+	}
+
+	if (hakios_text_chinese() && ([path containsString:@"/cn/"] || [path hasSuffix:@"/cn"] || isCNFront)) {
 		NSURLComponents *comps = [NSURLComponents componentsWithURL:m.URL resolvingAgainstBaseURL:NO];
 		if (comps != nil) {
 			NSMutableArray<NSURLQueryItem *> *items = comps.queryItems != nil ? [comps.queryItems mutableCopy] : [NSMutableArray array];
