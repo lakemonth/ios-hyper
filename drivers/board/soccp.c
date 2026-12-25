@@ -786,8 +786,8 @@ static uint32_t fastchg_9v = 1; /* default 1: test PD 9V/3A (27W) with sc8585 OV
 static uint32_t fastchg_qc = 1; /* default 1: test QC/HVDCP 9V (0x2013) for USB-A Xiaomi chargers like MDY-10-EX */
 static uint32_t fastchg_qc12 = 1; /* default 1: single gated 12V probe after QC 9V locks (<=14V VUSB_OVP, auto-rollback to 9V) */
 static uint32_t fastchg_wls_clr = 1; /* default 1: clear latched nu1671 INT_LO/HI during wireless RX mode 1 */
-static uint32_t fastchg_cp = 1; /* default 1: safe 2:1 PPS charge pump (Stage A <= 4.0A / ~36-40W, BUS_OCP=4.5A) */
-static uint32_t fastchg_cp_ma = 4000;
+static uint32_t fastchg_cp = 1; /* default 1: safe 2:1 PPS charge pump (Stage B <= 4.8A / ~45-48W, BUS_OCP=5.5A) */
+static uint32_t fastchg_cp_ma = 4800;
 static uint32_t fastchg_pps_mv;
 static uint32_t fastchg_pps_ma = 3000;
 static uint32_t fastchg_wls;
@@ -886,8 +886,8 @@ soccp_fastchg_parse_args(void)
 	PE_parse_boot_argn("fastchg_pps_mv", &fastchg_pps_mv, sizeof(fastchg_pps_mv));
 	PE_parse_boot_argn("fastchg_pps_ma", &fastchg_pps_ma, sizeof(fastchg_pps_ma));
 	PE_parse_boot_argn("fastchg_wls", &fastchg_wls, sizeof(fastchg_wls));
-	if (fastchg_cp_ma > 4200) {
-		fastchg_cp_ma = 4200;
+	if (fastchg_cp_ma > 5000) {
+		fastchg_cp_ma = 5000;
 	}
 	if (fastchg_pps_ma > 3000) {
 		fastchg_pps_ma = 3000;
@@ -1225,7 +1225,7 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			abort_why = "sc8585 fault/int";
 		} else if ((r0b & 0x80) == 0) {
 			abort_why = "chg_en dropped";
-		} else if (!bq_ok || bmv >= 4340 || btc >= 43 || bma >= 9000) {
+		} else if (!bq_ok || bmv >= 4400 || btc >= 43 || bma >= 9500) {
 			abort_why = "battery safety";
 		} else if (!ok_vbus || vbus_mv < 6500) {
 			abort_why = "vbus drop";
@@ -1267,7 +1267,7 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		if (pps5_max_ma > 0 && target_ma > pps5_max_ma) {
 			target_ma = pps5_max_ma;
 		}
-		if (eff_ibus_ma + 400 >= cp_ireq_ma && bma < 7800 && cp_ibus_ma < 3600u) {
+		if (eff_ibus_ma + 400 >= cp_ireq_ma && bma < 8400 && cp_ibus_ma < 4200u) {
 			if (cp_ireq_ma + 500 <= target_ma) {
 				cp_ireq_ma += 500;
 			} else if (cp_ireq_ma < target_ma) {
@@ -1275,18 +1275,18 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			}
 		}
 		uint32_t vmax = (uint32_t)bmv * 2u + 1200u;
-		if (vmax > 9800u) {
-			vmax = 9800u;
+		if (vmax > 10200u) {
+			vmax = 10200u;
 		}
 		if (pps5_max_mv > 0 && vmax > pps5_max_mv) {
 			vmax = pps5_max_mv;
 		}
 		uint32_t new_v = cp_vreq_mv;
-		if (bma > 8200 || cp_ibus_ma > 3600u || eff_ibus_ma > cp_ireq_ma + 200) {
+		if (bma > 8800 || cp_ibus_ma > 4200u || eff_ibus_ma > cp_ireq_ma + 200) {
 			if (new_v >= pps5_min_mv + 40) {
 				new_v -= 40;
 			}
-		} else if (eff_ibus_ma + 250 < cp_ireq_ma && bma < 7800 && cp_ibus_ma < 3500u &&
+		} else if (eff_ibus_ma + 250 < cp_ireq_ma && bma < 8400 && cp_ibus_ma < 4100u &&
 		    new_v + 40 <= vmax) {
 			new_v += 40;
 		}

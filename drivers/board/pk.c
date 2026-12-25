@@ -2049,6 +2049,7 @@ wifi_start(void)
 /* ---- joining, leaving, recovering (pandora_wifi.c's) ---- */
 
 static int wifi_restart_mission(PeachMhiDma calibration);
+static void pk_set_link(unsigned up, unsigned voluntary);
 
 static uint64_t pk_5ghz_since;          /* the last join on 5 GHz began (us); 0: none */
 
@@ -2567,12 +2568,47 @@ hakios_pk_start(void)
 			}
 			/* (12-06) the chip's own view of the link: last answer logged, next one asked */
 			if (wifi_tx.authorized && wifi_net_state == PeachNetOnline) {
+				static uint64_t beat_rx;
+				static unsigned beat_pstats, link_stale_beats, weak_rssi_beats;
+				static uint64_t beat_peer_gen;
+
+				if (wifi_station.peer_generation != beat_peer_gen) {
+					beat_peer_gen = wifi_station.peer_generation;
+					beat_rx = wifi_rx.received;
+					beat_pstats = wifi_wmi.peer_stats;
+					link_stale_beats = weak_rssi_beats = 0;
+				} else {
+					int rssi = (int)wifi_wmi.peer_rssi;
+					if (wifi_wmi.peer_stats != beat_pstats) {
+						link_stale_beats = 0;
+						weak_rssi_beats = (rssi < -92 && rssi > -120) ? weak_rssi_beats + 1 : 0;
+					} else if (wifi_rx.received != beat_rx) {
+						link_stale_beats = 0;
+					} else {
+						link_stale_beats++;
+					}
+					beat_rx = wifi_rx.received;
+					beat_pstats = wifi_wmi.peer_stats;
+				}
 				if (wifi_wmi.peer_stats != 0) {
 					/* (12-06) peer_rssi is signed dBm on this firmware (-52 read as 4294967244) */
 					pk_note("link: RX rate %u kb/s, TX rate %u kb/s, signal %d dBm, answer %u",
 					    wifi_wmi.peer_rx_kbps, wifi_wmi.peer_tx_kbps, (int)wifi_wmi.peer_rssi, wifi_wmi.peer_stats);
 				}
-				(void)peach_wmi_request_peer_stats(&wifi_wmi, wifi_station.bssid);
+				if (link_stale_beats >= 3 || weak_rssi_beats >= 3) {
+					PeachNetRequest leave_req;
+
+					pk_note("link lost: stale=%u weak=%u rssi=%d rx=%llu pstats=%u -> leaving",
+					    link_stale_beats, weak_rssi_beats, (int)wifi_wmi.peer_rssi,
+					    wifi_rx.received, wifi_wmi.peer_stats);
+					link_stale_beats = weak_rssi_beats = 0;
+					pk_set_link(0, 0);
+					bzero(&leave_req, sizeof(leave_req));
+					leave_req.action = PeachControlLeave;
+					(void)peach_net_request(&leave_req);
+				} else {
+					(void)peach_wmi_request_peer_stats(&wifi_wmi, wifi_station.bssid);
+				}
 			}
 			{
 				static uint64_t drops_seen;

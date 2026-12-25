@@ -1186,7 +1186,10 @@ static int auth_diag_lines;
 	 * sf=143465-19,29 and l=zh-Hans-CN, causing US content and HTTP 400 on search/suggestions.
 	 * Rewrite /v1/{editorial,catalog}/us -> /cn whenever the storefront is China Mainland (143465-*).
 	 */
-	if (isCNFront && ([path rangeOfString:@"^/v1/(editorial|catalog|recommendations)/us(/|$)" options:NSRegularExpressionSearch].location != NSNotFound)) {
+	/* Keep /editorial/us/groupings/<id> untouched: numeric grouping IDs are storefront-specific (404 on /cn/). */
+	if (isCNFront &&
+	    [path rangeOfString:@"^/v1/editorial/us/groupings/" options:NSRegularExpressionSearch].location == NSNotFound &&
+	    ([path rangeOfString:@"^/v1/(editorial|catalog|recommendations)/us(/|$)" options:NSRegularExpressionSearch].location != NSNotFound)) {
 		NSURLComponents *pcomps = [NSURLComponents componentsWithURL:m.URL resolvingAgainstBaseURL:NO];
 		if (pcomps != nil && pcomps.path != nil) {
 			NSString *newPath = [pcomps.path stringByReplacingOccurrencesOfString:@"/editorial/us" withString:@"/editorial/cn"];

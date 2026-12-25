@@ -4,7 +4,7 @@
 
 - **Fork 维护与 Android 工具箱署名**：**Miles**（[`lakemonth/ios-hyper`](https://github.com/lakemonth/ios-hyper)）
 - **基线同步点**：上游 `melvincarroz/ios-hyper`（`main` @ `1d7ffdf` + `signin-url` @ `d140bc3`）与 `jiuyan660/ios-hyper`（`main` @ `0b73340`）
-- **最近更新日期**：2026-12-25（`new16` 真机验证版）
+- **最近更新日期**：2026-12-25（`new17` 与 `9.7V 3.8A` 快充实测同步版）
 
 ---
 
@@ -29,17 +29,17 @@
 
 | 模块 | 状态 | 说明与实测数据 |
 | :--- | :--- | :--- |
-| **Type-C PD/PPS `2:1` 电荷泵 Stage A** | ✅ 已实机验证 | `new15` 修正 `sc8585` `REG_05=0x2e`（`11.9V/5.0V`）后 `CHG_EN=1`、`cp2to1: LOCKED!`、全程 `r11=0`；`new16` 按 `sc8581.ko` 公式修正 `eff_ibus = ibus + raw[0]*1.875` 解锁 `4.0 A` 阶梯升流后，实测**息屏达到 `10V / 3.7A`（≈ 37 W），亮屏约 `9.1V / 2.7A`（≈ 24.6 W）**。 |
+| **Type-C PD/PPS `2:1` 电荷泵** | ✅ 实机稳跑 **~37 W**（Stage B 已合入） | `new16` 证实 `r11=0` 零故障：**`eff=3790 mA` / `vbus=8883 mV`，电池净入电 `28.74 W`（`6659 mA @ 4316 mV`，`31°C`）**（`r=103` 曾现 1 次 `CP_EXIT(chg_en dropped)`）；Stage B（`BUS_OCP=5.5 A`、`fastchg_cp_ma=4800`）已刷入实测 `9.7V / 3.8A ≈ 37 W`（约 2 min，未明显拉高，后续待抓日志复核 `vmax`/`bma`/`CP_EXIT`）。 |
 | **有线快充（`MDY-10-EX` USB-A 45W）** | ✅ `9V` 已实机验证 / 🟡 `12V` 待测 | 稳跑 **25.17–25.22 W**（`8468 mV × 2972 mA`, `type=4 sts=4 pd=10`），入电芯峰值电流 `3961 mA`；`QC 12V` 探测（`fastchg_qc12=1`）待低电量 40–60% 实测。 |
 | **无线充电 RX（`nu1671@34`）** | 🟡 遥测已验证，清中断待实测 | `new8`/`new9` 已抓到 ~5 W（`11 V × 0.45 A`）并在约 1 分钟后断开，锁定 `INT_LO` (`0x20` bit 0) 未清中断。`wls_clr=1` 与 1 s 轮询已编译进镜像，待放无线板验证。 |
 | **Apple USB Mode 1（`0x05AC:0x12A8`）** | ✅ 已实机验证 | 融合 `jiuyan660/ios-hyper` `0b73340` 并修复 `root26-darwin.sh` 中 `/hakios/bin/sh` → `/var/jb/bin/sh`；Windows 识别 `VID_05AC&PID_12A8`、`usbmuxd` 配对成功，**已可在 iOS 运行下通过 `com.apple.syslog_relay` 实时直读 `kernel.development[0]` 与系统日志**。 |
-| **Wi-Fi 连接（`PeachHtt` `0x05`）** | ✅ 已实机验证 | 修复 `PeachHtt.c` 未处理 4 字节 `HTT_T2H_MSG_TYPE_RX_ADDBA (0x05)` 导致 RSN 四次握手报 `-20` 拆链的问题；用户实测 Wi-Fi 正常连接，实时日志确认 `apple80211: CURRENT_NETWORK answered`。 |
+| **Wi-Fi（`PDCN` / 失联断开 / `Ten1233`）** | ✅ `PDCN` 已通 / 🟡 `Ten1233` 待查 | `PeachHtt 0x05` 已实机验证 `PDCN` 正常；已合入 30 s 失联/弱信号看门狗（`pk.c`）与 `case 29` `DEAUTH` + `set_join failed` 诊断（`apple80211.c`）。`new17` 实测 `Ten1233`（WPA+WPA2 混合）在 `wifid` 用户态 `_performAssociation` 即返回 `-3903`（未进入内核 `set_join`）且 `GET 29` 返回 `-1`，待后续专项排查。 |
 | **截图预览与 Markup（`HakiosMetal`）** | ✅ 已实机验证 | 合并 `origin/main` `1d7ffdf`（`HM_SHOWN` 加入 `ScreenshotServicesService,MarkupPrivateExtension,`）并重编 `metal27.sh`；用户实测截图预览正常、不再闪烁/闪退。 |
 | **相机与显示管线（三轮优化 + `TU_CACHED_MAP=1`）** | ✅ 已实机验证大幅提速 | `new14` 实测 `copy out` `12.9–17.8 ms -> 0.3 ms`（25–30×）、相机下显示 `109–120 fps`、`frames to the panel` `53.5 -> 20.5 s / 30 s`（-62%）、`cameracaptured` `kCFNull` 崩溃 `0`。 |
-| **电量计校准（`bq27z561`）** | ✅ 已实机验证 | `new10`–`new15` 读数与 HyperOS 高度一致（`cyc=44` 对齐）。 |
+| **电量计校准（`bq27z561`）** | ✅ 已实机审计真实一致 | `new17` 交叉核查：`bq27z561` 实报 `70%` / `rm=4706/6812 mAh (69.08%)`、`4092->4021 mV`、`cyc=44`，背屏 `70%`，`IOPMPowerSource` `69%`，HyperOS 重启后 `70%` / `4037 mV` / `cyc=44`，确认非假电量/非偏移补丁。 |
 | **通话全屏 UI（`InCallService`）& 删除键** | ✅ 已实机验证 | 修复 `requestFullScreenSpringBoardPresentationWithCompletion:` 崩溃（统一为上游 `^(__unused BOOL done) { }` 签名），补齐拨号删除键布局；崩溃次数 `0`。（灵动岛最小化/恢复待补测。） |
 | **`ScreenTimeAgent` CPU 占用** | ✅ 已实机验证 | 默认禁用（可通过 `ENABLE_SCREENTIME=1` 开启），`new10`–`new15` 均为 `0` 条。 |
-| **AppStore 中国大陆区** | ⚠️ 仍待排查 | 已修复畸形 `94,29 -> 143465-19,29`、重写 `/v1/{editorial,catalog,recommendations}/us -> /cn`、`prefer_storefront` 与 `store-lang-cache-v3`；当前用户反馈「应用」和「Arcade」页面提示无法连接，待实时抓包/抓 `authdiag` 排查（注：Arcade 在国区本身不可用）。 |
+| **AppStore 中国大陆区** | 🟡 已排除 `groupings/` 强改，待测 | 已修复畸形 `94,29 -> 143465-19,29`、重写 `/v1/{editorial,catalog,recommendations}/us -> /cn`（本轮排除 `^/v1/editorial/us/groupings/` 避免数字 grouping ID 在国区 `404`）；Arcade 在国区本身不可用，应用页待复测。 |
 | **Apple 账号登录验证码地址（`anisette_url.txt`）** | 🟡 已合并，待测 | 已合并 `origin/signin-url` `d140bc3`（修正 `var.skel` 源路径 `/var/hakios_sapd/anisette_url.txt`）。 |
 | **Siri** | ❌ 当前不可用 | 本地 WSL 构建环境缺少 `external/anisette-deps` 静态库，回退至桩实现。 |
 | **HyperOS Root 工具箱 APK（`SwitchToIos-v2.6.apk`）** | ✅ 已实机长期验证 | 用户多次实测确认完美可用：安全刷入/备份 `boot_b`、一键切换 iOS 27、8 分类日志导出到 `/sdcard/Documents`、双语/日夜主题/致谢跳转均正常。 |
@@ -73,7 +73,9 @@
 | `8e39680` | 合并 `melvincarroz/ios-hyper`（`1d7ffdf`）：通话页 `^(__unused BOOL done) { }` + 截图/Markup Metal 列表 |
 | `c5414c6` | 合并 `melvincarroz/ios-hyper`（`d140bc3`）：修复 `var.skel` 中 `anisette_url.txt` 源路径 |
 | `9d8bb90` | 整合相机三轮优化 + `TU_CACHED_MAP=1` + `kCFNull` 防护、`sc8585` `REG_05=0x2e`（`11.9V/5.0V`）、AppStore `/v1/recommendations/cn` + `store-lang-cache-v3` |
-| *(本次)* | `new15` 四项根因修复并真机验证：USB `usb-autostart.sh` 改 `/var/jb/bin/sh`、`cp2to1` 改用 `eff_ibus_ma = ibus_ma + raw[0]*1.875`（息屏实测 **`10V / 3.7A` ≈ 37 W**）、`PeachHtt.c` 放行 4 字节 `HTT_T2H_MSG_TYPE_RX_ADDBA (0x05)`（Wi-Fi 正常）；重编 `HakiosMetal`（截图预览正常） |
+| `0e76e66` | `new15` 四项根因修复并真机验证：USB `usb-autostart.sh` 改 `/var/jb/bin/sh`、`cp2to1` 改用 `eff_ibus_ma = ibus_ma + raw[0]*1.875`（息屏实测 **`10V / 3.7A` ≈ 37 W**）、`PeachHtt.c` 放行 4 字节 `HTT_T2H_MSG_TYPE_RX_ADDBA (0x05)`（Wi-Fi 正常）；重编 `HakiosMetal`（截图预览正常） |
+| `e5fd8a6` | 更新 `FORK_NOTICE.md`（`new16` 验证结果） |
+| *(本次)* | Wi-Fi 失联看门狗（`pk.c`）、`case 29` `DEAUTH` + `set_join failed`（`apple80211.c`）、PD/PPS `2:1` Stage B（`vbat.c` `BUS_OCP=5.5 A` / `soccp.c` `fastchg_cp_ma=4800`）、AppStore 排除 `^/v1/editorial/us/groupings/`（`hakios_get.m`）；同步 `new17` 电量审计与 `Ten1233` `-3903` 分析 |
 
 ---
 
@@ -106,8 +108,10 @@
 - [x] ~~接入 Type-C PD/PPS 充电头实测 `2:1` 电荷泵 Stage A（目标 `36–40 W`）~~（息屏实测 `10V / 3.7A` ≈ 37 W，亮屏 `9.1V / 2.7A` ≈ 24.6 W）
 - [x] ~~验证 SM8850 Apple USB Mode 1（`0x05AC:0x12A8`）与 iOS 实时 `syslog_relay` 日志直读~~（已实测跑通）
 - [x] ~~验证 Wi-Fi `PDCN` 连接（`HTT 0x05`）与截图预览/Markup（`HakiosMetal`）~~（均已实测正常）
-- [ ] 提取 `ios-log-new16.bin` 复核 `10V / 3.7A` 全程 `r11` / `btc` / `cp=` / `eff=`，为 Stage B（`2:1` `45–50 W`）做安全依据
-- [ ] 实时抓取或导出 AppStore 日志，定位「应用」和「Arcade」无法连接的原因（Arcade 在国区本身不可用，应用页疑与 `groupings` 404/路径重写相关）
-- [ ] 低电量（40–60%）下实测 `MDY-10-EX` 的 `QC 12V` 探测日志
-- [ ] 放置无线充电板抓 `wc=` 日志，验证 `nu1671` 清中断后是否不再 1 分钟断开
+- [x] ~~提取 `ios-log-new16.bin` 复核 `10V / 3.7A` 全程 `r11` / `btc` / `cp=` / `eff=`~~（已确认 `r11=0`, `eff=3790 mA`, `28.74 W` 净入电, `31°C`；`r=103` 出现 1 次 `CP_EXIT(chg_en dropped)`）
+- [x] ~~审查 `new17` 电量真实性~~（`bq27z561` 实读 `69–70%` / `cyc=44` vs HyperOS `70%` / `cyc=44`）
+- [ ] 拉取 Stage B `9.7V / 3.8A`（≈ 37 W）实测日志，定位未拉至 `45–48 W` 的具体门限（`vmax`/`bma`/`CP_EXIT`/`pps5_max_ma`）
+- [ ] 排查 `Ten1233`（WPA+WPA2 混合）在 `wifid` `_performAssociation` 报 `-3903`（未进内核 `set_join`）及 `GET 29` 返回 `-1`
+- [ ] 复测 AppStore「应用」页（`groupings/` 排除强改后）与离开 `PDCN` >30 s 自动断链
+- [ ] 低电量（40–60%）下实测 `MDY-10-EX` 的 `QC 12V` 探测日志，以及无线充电板 `nu1671` `wc=` 清中断日志
 - [ ] 补测通话时灵动岛最小化/点击返回行为，以及相机录像与回放日志

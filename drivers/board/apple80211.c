@@ -758,6 +758,11 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	lck_mtx_unlock(&apple80211_lock);
 	error = hakios_sta_ask_join(what);
 out:
+	if (error != 0) {
+		hakios_say("apple80211: set_join failed err=%d len=%u auth=%#x/%#x key=%u/%u\n",
+		    error, request->req_len, auth_lower, auth_upper,
+		    asked ? asked->key_length : 0, asked ? asked->key_cipher : 0);
+	}
 	if (asked != NULL) {
 		memset_s(asked, sizeof(*asked), 0, sizeof(*asked));
 		kfree_data(asked, sizeof(*asked));
@@ -851,7 +856,8 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 		return set_vif(request, said, said_size);
 	case 20:
 		return set_join(request, said, said_size);
-	case 22:                                /* leave the network */
+	case 22:                                /* leave the network (DISASSOCIATE) */
+	case 29:                                /* DEAUTH: wifid sends this before switching or on failure */
 		leave_who(request);
 		return hakios_sta_ask_leave();
 	case 19: {                              /* the radio's power */
