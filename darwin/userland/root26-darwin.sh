@@ -905,7 +905,7 @@ cp "$RN/userland/port-icon/"github*.png "$T/share/port-icon/"
 { echo "/hakios/bin/jbsetup boot &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 # Auto-enable SM8850 Apple USB Mode 1 (0x05AC:0x12A8) + hakios-usbmuxd after boot settles
 cat > "$T/bin/usb-autostart.sh" <<'USBEOF'
-#!/hakios/bin/sh
+#!/var/jb/bin/sh
 export PATH=/var/jb/usr/sbin:/var/jb/sbin:/var/jb/usr/bin:/var/jb/bin:/hakios/bin:/usr/sbin:/sbin:/usr/bin:/bin
 mkdir -p /private/var/hakios /private/var/root/Library/Lockdown/pair_records
 touch /private/var/hakios/lockdown_loopback_selftest
@@ -914,7 +914,7 @@ sysctl -w kern.hakios.usb_enable=2
 exec /hakios/bin/hakios-usbmuxd
 USBEOF
 chmod 755 "$T/bin/usb-autostart.sh"
-{ echo "/hakios/bin/sh /hakios/bin/usb-autostart.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
+{ echo "/var/jb/bin/sh /hakios/bin/usb-autostart.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 if [ -x "$T/bin/dropbear" ] && [ -f "$T/etc/ssh/dropbear_ed25519_host_key" ]; then
 	{ echo "/hakios/bin/dropbear -F -E -s -p 22 -r /hakios/etc/ssh/dropbear_ed25519_host_key -D /hakios/etc/ssh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 fi

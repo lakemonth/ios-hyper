@@ -1256,15 +1256,23 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			return;
 		}
 
-		/* Gentle ramp: raise i_req up to target, step v_req +/-40 mV to track i_req */
+		/*
+		 * Total adapter current = PMIC buck ibus_ma + sc8585 IBUS_ADC.
+		 * From sc8581.ko cp_get_adc_data (chip_id=4): IBUS_mA = raw[0] * 1875 / 1000.
+		 * Comparing buck-only ibus_ma (~991 mA) against cp_ireq_ma kept Stage A stuck at 2000 mA.
+		 */
+		uint32_t cp_ibus_ma = (raw[0] < 32768u) ? ((uint32_t)raw[0] * 1875u / 1000u) : 0u;
+		uint32_t eff_ibus_ma = ibus_ma + cp_ibus_ma;
 		uint32_t target_ma = fastchg_cp_ma;
 		if (pps5_max_ma > 0 && target_ma > pps5_max_ma) {
 			target_ma = pps5_max_ma;
 		}
-		if (cp_ireq_ma + 500 <= target_ma && ibus_ma + 400 >= cp_ireq_ma) {
-			cp_ireq_ma += 500;
-		} else if (cp_ireq_ma < target_ma && ibus_ma + 400 >= cp_ireq_ma) {
-			cp_ireq_ma = target_ma;
+		if (eff_ibus_ma + 400 >= cp_ireq_ma && bma < 7800 && cp_ibus_ma < 3600u) {
+			if (cp_ireq_ma + 500 <= target_ma) {
+				cp_ireq_ma += 500;
+			} else if (cp_ireq_ma < target_ma) {
+				cp_ireq_ma = target_ma;
+			}
 		}
 		uint32_t vmax = (uint32_t)bmv * 2u + 1200u;
 		if (vmax > 9800u) {
@@ -1274,11 +1282,12 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			vmax = pps5_max_mv;
 		}
 		uint32_t new_v = cp_vreq_mv;
-		if (bma > 8200 || ibus_ma > cp_ireq_ma + 200) {
+		if (bma > 8200 || cp_ibus_ma > 3600u || eff_ibus_ma > cp_ireq_ma + 200) {
 			if (new_v >= pps5_min_mv + 40) {
 				new_v -= 40;
 			}
-		} else if (ibus_ma + 250 < cp_ireq_ma && new_v + 40 <= vmax) {
+		} else if (eff_ibus_ma + 250 < cp_ireq_ma && bma < 7800 && cp_ibus_ma < 3500u &&
+		    new_v + 40 <= vmax) {
 			new_v += 40;
 		}
 		if (new_v != cp_vreq_mv || round % 2 == 0) {
@@ -1287,8 +1296,8 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 				cp_vreq_mv = new_v;
 			}
 		}
-		say("soccp: cp2to1: req=%u/%u vbus=%u ibus=%u bq=%dmV/%dmA/%dC adc=%u,%u,%u,%u,%u,%u r0b=%#x r11=%#x\n",
-		    cp_vreq_mv, cp_ireq_ma, vbus_mv, ibus_ma, bmv, bma, btc,
+		say("soccp: cp2to1: req=%u/%u vbus=%u ibus=%u cp=%u eff=%u bq=%dmV/%dmA/%dC adc=%u,%u,%u,%u,%u,%u r0b=%#x r11=%#x\n",
+		    cp_vreq_mv, cp_ireq_ma, vbus_mv, ibus_ma, cp_ibus_ma, eff_ibus_ma, bmv, bma, btc,
 		    raw[0], raw[1], raw[2], raw[4], raw[5], raw[6], r0b, r11);
 		fastchg_next_poll_ms = 1000;
 		return;

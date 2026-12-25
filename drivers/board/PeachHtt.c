@@ -96,6 +96,18 @@ void peach_htt_receive(PeachHtt *h, const void *packet, size_t n)
         }
         return;
     }
+    if ((word & 255) == 0x05) { /* HTT_T2H_MSG_TYPE_RX_ADDBA: 1-word metadata notice */
+        if (!h->confirmed || n != 4) {
+            h->error = PeachCeProtocol; return;
+        }
+        /* Hardware REO manages A-MPDU reordering; no DMA ownership or ACK needed. */
+        if (h->addba_reports < 8) {
+            h->addba_reports++;
+            if (h->htc->ops.log) h->htc->ops.log(h->htc->ops.context,
+                "HTT RX_ADDBA/0x05 word/bytes", word, (uint32_t)n);
+        }
+        return;
+    }
     if ((word & 255) == 0xb) { /* htt_sec_ind: 7 words, not a key ACK */
         unsigned type = (word >> 8) & 127, unicast = (word >> 15) & 1;
         if (!h->confirmed || n != 28 || (type && type != 6)) {
