@@ -121,6 +121,7 @@ tags yet, so the current work is one section.
 - **The call page opens again.** Since the merge of 12-24 it crashed as soon as a call started, and the call could not be ended on
   the screen. Please update if you built `main` since then.
 - **Screenshots have their preview and Markup.** The app that shows them had no access to the GPU and stopped at once.
+- Apple Account: the phone can make its sign-in codes itself again (a wrong path kept them from ever being asked for). Finishing iCloud's own sign-in is still open
 
 ## 2026-12-24
 

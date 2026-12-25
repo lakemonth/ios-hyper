@@ -263,7 +263,7 @@ printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
 printf 'd\t700\t501\t501\t/private/var/db/m2v\n' >> "$T/etc/var.skel"
 mkdir -p "$T/var/hakios_sapd"
 printf 'http://127.0.0.1:6969\n' > "$T/var/hakios_sapd/anisette_url.txt"
-printf 'd\t755\t0\t0\t/private/var/hakios_sapd\nd\t700\t0\t0\t/private/var/hakios_sapd/adi\nF\t644\t0\t0\t/private/var/hakios_sapd/anisette_url.txt\t/private/var/hakios_sapd/anisette_url.txt\nd\t755\t501\t501\t/private/var/hakios\nd\t755\t501\t501\t/private/var/hakios/fairplay\n' >> "$T/etc/var.skel"
+printf 'd\t755\t0\t0\t/private/var/hakios_sapd\nd\t700\t0\t0\t/private/var/hakios_sapd/adi\nF\t644\t0\t0\t/private/var/hakios_sapd/anisette_url.txt\t/var/hakios_sapd/anisette_url.txt\nd\t755\t501\t501\t/private/var/hakios\nd\t755\t501\t501\t/private/var/hakios/fairplay\n' >> "$T/etc/var.skel"
 # the libraries the kernel inserts (kern.exec_inject, set by init): LIBRARY NAME..., one line each; @apps is
 # every application (below)
 cat > "$T/etc/inject.conf" <<'CONF'
