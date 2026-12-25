@@ -931,6 +931,7 @@ soccp_log_pd_caps(void)
 			}
 			say("soccp: fastchg: pdo%u min=%u mV max=%u mV ma=%u mA flags=%#x\n",
 			    i, e[0], e[1], e[2], e[3]);
+			chg_hist_add("pdo%u %u-%u/%u f%x", i, e[0], e[1], e[2], e[3]);
 			if ((e[3] & 0x3) == 0x3 && e[1] >= 10000 && e[1] <= 12000 && e[2] >= 3000) {
 				pps5_min_mv = e[0];
 				pps5_max_mv = e[1];
@@ -975,6 +976,7 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 	static uint32_t cp_vreq_mv;
 	static uint32_t cp_ireq_ma;
 	static bool pd_caps_logged;
+	static uint32_t last_caps_pd_type;
 	static unsigned icl_writes;
 	static uint32_t last_fcc_ma;
 	static unsigned fcc_fails;
@@ -1054,6 +1056,7 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			cp_vreq_mv = 0;
 			cp_ireq_ma = 0;
 			pd_caps_logged = false;
+			last_caps_pd_type = 0;
 			icl_writes = 0;
 			last_fcc_ma = 0;
 			fcc_fails = 0;
@@ -1134,6 +1137,7 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		(void)mca_write_u8(MCA_PROP_CHG_ENABLE, 1);
 		icl_writes = 0;
 		pd_caps_logged = false;
+		last_caps_pd_type = 0;
 		last_fcc_ma = 0;
 		fcc_fails = 0;
 		peak_mw = 0;
@@ -1181,8 +1185,13 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		}
 	}
 
-	/* Log PD & USB type diagnostics once per plug session (including pd=10 / QC A-to-C adapters) */
-	if (!pd_caps_logged && (pd_type != 0 || edge || round == 0)) {
+	/*
+	 * Log PD & USB type diagnostics once per plug session AND re-read PDOs whenever pd_type
+	 * transitions to a non-zero protocol (e.g. 0 -> 11 after PD negotiation finishes).
+	 * Fixes ios-log-new11 where edge=true at r=86 (pd=0) locked out pd_caps for r=87 (pd=11).
+	 */
+	if ((!pd_caps_logged && (pd_type != 0 || edge || round == 0)) ||
+	    (pd_type != 0 && pd_type != last_caps_pd_type)) {
 		uint32_t d10 = 0, d11 = 0, d1d = 0, d29 = 0, vsns = 0;
 		bool o10 = mca_read_u32(MCA_PROP_DIAG_2010, &d10);
 		bool o11 = mca_read_u32(MCA_PROP_DIAG_2011, &d11);
@@ -1190,6 +1199,9 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		bool o29 = mca_read_u32(MCA_PROP_DIAG_2029, &d29);
 		bool osn = mca_read_u32(MCA_PROP_USB_SNS_VOLT, &vsns);
 		pd_caps_logged = true;
+		if (pd_type != 0) {
+			last_caps_pd_type = pd_type;
+		}
 		say("soccp: fastchg: usb_diag pd=%u type=%u 2010=%u(%d) 2011=%u(%d) 201d=%u(%d) 2029=%u(%d) vsns=%u(%d)\n",
 		    pd_type, chg_type, d10, o10, d11, o11, d1d, o1d, d29, o29, vsns / 1000u, osn);
 		chg_hist_add("r=%u diag pd=%u type=%u d10=%u d1d=%u d29=%u", round, pd_type, chg_type, d10, d1d, d29);
