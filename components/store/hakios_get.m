@@ -1177,8 +1177,10 @@ static int auth_diag_lines;
 	 * one that has no Chinese answers in its own first language (the Swiss store in German, whatever the phone's language).
 	 */
 	NSString *front = [m valueForHTTPHeaderField:@"X-Apple-Store-Front"], *path = m.URL.path ?: @"";
+	BOOL badFront = (front != nil && front.length > 0 &&
+	    [front rangeOfString:@"^\\d{6}-" options:NSRegularExpressionSearch].location == NSNotFound);
 
-	if (hakios_text_chinese() && ([path containsString:@"/cn/"] || [path hasSuffix:@"/cn"] || [front hasPrefix:@"143465-"])) {
+	if (hakios_text_chinese() && ([path containsString:@"/cn/"] || [path hasSuffix:@"/cn"] || [front hasPrefix:@"143465-"] || badFront)) {
 		NSURLComponents *comps = [NSURLComponents componentsWithURL:m.URL resolvingAgainstBaseURL:NO];
 		if (comps != nil) {
 			NSMutableArray<NSURLQueryItem *> *items = comps.queryItems != nil ? [comps.queryItems mutableCopy] : [NSMutableArray array];
@@ -1194,7 +1196,7 @@ static int auth_diag_lines;
 					}
 				}
 			}
-			if (!foundL && ([comps.path containsString:@"/cn/"] || [comps.path hasSuffix:@"/cn"])) {
+			if (!foundL && ([comps.path containsString:@"/cn/"] || [comps.path hasSuffix:@"/cn"] || badFront)) {
 				[items addObject:[NSURLQueryItem queryItemWithName:@"l" value:@"zh-Hans-CN"]];
 				changed = YES;
 			}
@@ -1210,7 +1212,7 @@ static int auth_diag_lines;
 			[m setValue:@"zh-Hans-CN,zh-Hans;q=0.9" forHTTPHeaderField:@"Accept-Language"];
 		}
 		NSString *sf = [m valueForHTTPHeaderField:@"X-Apple-Store-Front"];
-		if (sf != nil && [sf hasPrefix:@"143465-"] && ![sf hasPrefix:@"143465-19,"]) {
+		if (sf != nil && (([sf hasPrefix:@"143465-"] && ![sf hasPrefix:@"143465-19,"]) || badFront)) {
 			NSRange sp = [sf rangeOfString:@" "];
 			NSString *tail = sp.location != NSNotFound ? [sf substringFromIndex:sp.location] : @"";
 			[m setValue:[@"143465-19,29" stringByAppendingString:tail] forHTTPHeaderField:@"X-Apple-Store-Front"];
