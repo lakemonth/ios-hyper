@@ -118,10 +118,29 @@ tags yet, so the current work is one section.
 
 ## 2026-12-25
 
+- **Siri answers**, by voice, in English and Chinese. By jiuyan660. It needs a new system image (the voices are in it) and
+  `external/redwood/build.sh`. Your requests go to Apple as on an iPhone, and Siri proves itself to Apple's servers with a
+  made-up device: **what Apple makes of that for your Apple Account is not known; leave Siri off if you do not want the risk.**
+- Settings > Apps opens, Screen Time records the use of apps again (on by default, `ENABLE_SCREENTIME=0` leaves it out), and the
+  Maps widget draws its map. Also by jiuyan660.
 - **The call page opens again.** Since the merge of 12-24 it crashed as soon as a call started, and the call could not be ended on
   the screen. Please update if you built `main` since then.
 - **Screenshots have their preview and Markup.** The app that shows them had no access to the GPU and stopped at once.
-- Apple Account: the phone can make its sign-in codes itself again (a wrong path kept them from ever being asked for). Finishing iCloud's own sign-in is still open
+- **A computer sees the phone over the cable** (Xiaomi 17 Pro Max), as it does an iPhone: pairing, iTunes, Finder, 3uTools. By
+  jiuyan660. It starts by itself; the boot argument `usb=0` switches it off, and the loader's live log over USB is there only then.
+- The battery's level comes from its own gauge on the Xiaomi 17 Pro Max. By lakemonth.
+- Fast charging and wireless charging readings, off by default (`soccp=2`), also by lakemonth. **It sets charging voltages and
+  currents and has been tried on one phone only: use it at your own risk.** Without it nothing is written to the charger.
+- Settings: tap HyperOS to restart straight into HyperOS, without the boot menu. By jiuyan660.
+- An Android app (source) with a "Switch to iOS" button for HyperOS, also by jiuyan660
+- **Please update if you built `main` on 12-25 after Siri was added:** those builds lack ten parts, among them calls, sound tuning,
+  motion and App Store downloads. The build script had lost their lines; a check now catches that
+- **The App Store has Apple's own account page and sign-in**, with your initials on the button. A new row there, Decryption Key,
+  adds, replaces or resets `enrollment.snapshot` on the phone, without a new build
+- Downloads still use a separate sign-in: the window asks once, and now says why. One sign-in for both is being worked on
+- The App Store's account page no longer stays white for a minute at a normal start, and apps you got before show the cloud icon
+- The phone can make its own sign-in codes: a wrong path kept them from ever being asked for. Please read the warning in the
+  Apple ID guide before signing in
 
 ## 2026-12-24
 

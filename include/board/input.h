@@ -58,7 +58,6 @@ struct hakios_hid_record {
 #ifdef KERNEL
 /* For drivers; not from interrupt context. */
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
-void hakios_touch_inject_stamped(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint64_t time_mach);
 void hakios_drivers_init(void);         /* every driver started, in order: bsd_init() calls it (bsd/dev/board/drivers.c) */
 void hakios_input_init(void);          /* /dev/hakios-touch */
 void hakios_hid_init(void);            /* /dev/hakios-hid */
@@ -119,7 +118,6 @@ struct hakios_battery_state {
 void hakios_battery_report(const struct hakios_battery_state *state);
 void hakios_vbat_init(void);           /* boot-arg vbat=1: popsicle's battery level from its voltage (bsd/dev/board/vbat.c) */
 void hakios_soccp_init(void);          /* boot-arg soccp=1: popsicle's SoCCP GLINK/battmgr probe (bsd/dev/board/soccp.c) */
-void hakios_usbmux_init(void);         /* boot-arg usb_apple=1: SM8850 DWC3 Apple Mode 1 /dev/hakios-usbmux */
 void hakios_net_init(void);            /* en0, if there is something to carry its frames: sys/board/net.h */
 void hakios_cpufreq_init(void);        /* boot-arg cpufreq=1: the phone's processor at full speed */
 void hakios_ddr_init(bool with_cpufreq); /* boot-arg ddr=: the memory's bandwidth, asked of RPMh (bsd/dev/board/ddr.c) */
@@ -179,6 +177,7 @@ void hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t b
 void hakios_gpu_report(const char *why);
 bool hakios_gpu_recover(void);
 void hakios_gpu_stop(void);
+void hakios_usbmux_init(void);
 #endif
 
 #endif /* _SYS_HAKIOS_INPUT_H_ */

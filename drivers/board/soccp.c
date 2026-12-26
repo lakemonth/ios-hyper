@@ -1750,7 +1750,7 @@ battmgr_set(uint32_t opcode, uint32_t property, uint32_t value)
 }
 
 /*
- * Ported from nx789j-hackios redwood_adsp.c (battmgr_input_limit):
+ * Ported from nx789j redwood_adsp.c (battmgr_input_limit):
  * Unlock firmware's conservative 500 mA USB input current limit via BATTMGR_USB_SET(USB_INPUT_CURR_LIMIT),
  * with VBUS sag backoff (< 4.4 V falls back to 500 mA) and refusal guard.
  */
