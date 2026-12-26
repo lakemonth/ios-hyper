@@ -83,6 +83,10 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-sileotrace.dylib -o "$O/lib
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installer.dylib -framework Foundation -framework UIKit -framework QuartzCore -lz -lobjc -o "$O/libhakios-installer.dylib" "$RN/../components/installer/sb_installer.m"
 # tweaks' settings panes in Settings: a "Tweaks" row under iOS 27's SwiftUI root list (components/settings/tweak_prefs.m, 11-24)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-tweakprefs.dylib -framework Foundation -framework UIKit -framework CoreGraphics -lobjc -o "$O/libhakios-tweakprefs.dylib" "$RN/../components/settings/tweak_prefs.m" "$RN/../components/power/battery_health.m"
+# iOS 27's Apple Intelligence look around today's Siri, off unless siri_look=1 (components/siri/siri_look.m, siri_look_settings.m). The
+# second one names two functions that only Settings has, so they are looked up when it loads
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-sirilook.dylib -framework Foundation -lobjc -o "$O/libhakios-sirilook.dylib" "$RN/../components/siri/siri_look.m"
+$DYN -fobjc-arc -dynamiclib -Wl,-undefined,dynamic_lookup -install_name /hakios/lib/libhakios-sirilook-settings.dylib -framework Foundation -lobjc -o "$O/libhakios-sirilook-settings.dylib" "$RN/../components/siri/siri_look_settings.m"
 # the device passcode, built in (components/passcode/passcode.m, 11-24 -- was the tweak Enable Passcode 1.5): iOS 27's
 # LocalAuthentication passcode path answered from /var/mobile/Library/Preferences/com.hakios.passcode.plist
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-passcode.dylib -framework Foundation -lobjc -o "$O/libhakios-passcode.dylib" "$RN/../components/passcode/passcode.m"
@@ -152,7 +156,7 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework 
 # /dev/hakios-camera (components/camera/src/inject_capture.c; the capture device and its picture processor are 16.5's,
 # components/camera/src/camera_device.c and camera_isp.c, with the iPhone 11's formats: HAKIOS_IOS27)
 # (2026-12-01) + gpu_isp.c: the preview made on the GPU (its kernel's metallib in gisp_metallib.h, work/gpuisp/mk-kernel.sh)
-$DYN -O2 -DHAKIOS_IOS27 -I"$RN/../components/camera/src" -I"$RN/.." -dynamiclib -install_name /hakios/lib/libhakios-capture.dylib -framework CoreFoundation \
+$DYN -O2 -DHAKIOS_IOS27 -I"$RN/../components/camera/src" -I"$RN/.." -dynamiclib -install_name /hakios/lib/libhakios-capture.dylib -framework CoreFoundation -framework CoreGraphics \
 	-framework CoreMedia -framework CoreVideo -framework IOSurface -framework Metal -lobjc -o "$O/libhakios-capture.dylib" \
 	"$RN/../components/camera/src/inject_capture.c" "$RN/../components/camera/src/camera_device.c" "$RN/../components/camera/src/camera_isp.c" \
 	"$RN/../components/camera/src/gpu_isp.c"
@@ -214,10 +218,6 @@ xnu-clang -target arm64-apple-ios16.0 -isysroot "$SDK" --ld-path="$DARWIN_LD" -O
 	-o "$FULLFSYNC_TMP/libhakios-fullfsync.dylib" "$RN/../components/store/fullfsync.c"
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-storeget.dylib -framework Foundation -framework UIKit -framework QuartzCore \
 	-framework CoreGraphics -lobjc -o "$O/libhakios-storeget.dylib" "$RN/../components/store/hakios_get.m" "$RN/../components/store/hakios_account.m" "$RN/../components/store/hakios_key.m" "$RN/../components/store/appstore_corner_fix.c"
-# Home Screen Customize sheet weather icon CGImage fallback (SpringBoard)
-$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-sbstyle.dylib \
-	-framework Foundation -framework UIKit -framework CoreGraphics -lobjc \
-	-o "$O/libhakios-sbstyle.dylib" "$RN/../components/wallpaper/sb_style_weather_fix.m"
 # lockdownd pairing & USB service routing fix (for Apple USB Mode 1 / iTunes / 3uTools)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-lockdown.dylib -I"$RN/../components/usb" \
 	-framework Foundation -framework CoreFoundation -framework Security -lobjc \

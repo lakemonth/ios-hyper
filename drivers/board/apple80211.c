@@ -621,9 +621,21 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 		error = asked == NULL || what == NULL ? ENOMEM : error;
 		goto out;
 	}
-	if (asked->ssid_length <= sizeof(what->ssid)) {
+	if (asked->ssid_length > 0 && asked->ssid_length <= sizeof(what->ssid)) {
 		what->ssid_length = (uint8_t)asked->ssid_length;
 		memcpy(what->ssid, asked->ssid, asked->ssid_length);
+	} else if (asked->name_count > 0) {
+		/* Diagnostic only: do NOT feed names[0] into directed active scan (causes firmware crash on 5 GHz). */
+		const uint8_t *n0 = asked->names[0];
+		uint32_t l0 = (uint32_t)n0[0] | ((uint32_t)n0[1] << 8) | ((uint32_t)n0[2] << 16) | ((uint32_t)n0[3] << 24);
+		uint32_t l4 = (uint32_t)n0[4] | ((uint32_t)n0[5] << 8) | ((uint32_t)n0[6] << 16) | ((uint32_t)n0[7] << 24);
+		static unsigned names_logged;
+		if (names_logged < 8) {
+			names_logged++;
+			uint32_t dlen = (l0 == 1 && l4 >= 1 && l4 <= 32) ? l4 : 0;
+			hakios_say("apple80211: scan names[0] (passive only) cnt=%u ssid=%.*s\n",
+			    asked->name_count, (int)dlen, dlen ? (const char *)(n0 + 8) : "");
+		}
 	}
 	what->passive = asked->scan_type == 2;
 	what->dwell_ms = asked->dwell_ms;

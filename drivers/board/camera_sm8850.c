@@ -396,7 +396,7 @@ i2c_bit(bool out)
 		half_bit();
 	}
 	half_bit();
-	in = (rd(sda_in_addr) & 1) != 0;
+	in = out ? ((rd(sda_in_addr) & 1) != 0) : false;
 	line_scl(false);
 	return in;
 }

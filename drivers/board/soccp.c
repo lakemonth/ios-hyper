@@ -23,6 +23,7 @@
 #include <vm/memory_types.h>
 #include <sys/board/input.h>
 #include <stdarg.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 
 #include "board.h"
@@ -729,6 +730,7 @@ extern void hakios_chg_on_plug(void);
 extern void hakios_chg_dump_fault(const char *why);
 extern bool hakios_bq_live(int *vbat_mv, int *ibat_ma, int *temp_c);
 extern bool hakios_cp_prep_2to1(void);
+extern bool hakios_cp_prep_4to1(void);
 extern bool hakios_cp_enable(bool on);
 extern bool hakios_cp_read_adc(uint16_t raw_out[7], uint8_t *r0b_out, uint8_t *r11_out);
 extern bool hakios_wls_probe_log(const char *why);
@@ -736,7 +738,7 @@ extern bool hakios_wls_probe_snap(const char *why, char *out, size_t out_cap);
 extern bool hakios_wls_clear_int(char *out, size_t out_cap);
 
 /* Compact persistent event ring re-emitted every ~60s so key events survive the 1 MB boot_b tail drop */
-#define CHG_HIST_MAX 24
+#define CHG_HIST_MAX 48
 static char chg_hist[CHG_HIST_MAX][112];
 static unsigned chg_hist_n;
 static unsigned chg_hist_next;
@@ -786,12 +788,38 @@ static uint32_t fastchg_9v = 1; /* default 1: test PD 9V/3A (27W) with sc8585 OV
 static uint32_t fastchg_qc = 1; /* default 1: test QC/HVDCP 9V (0x2013) for USB-A Xiaomi chargers like MDY-10-EX */
 static uint32_t fastchg_qc12 = 1; /* default 1: single gated 12V probe after QC 9V locks (<=14V VUSB_OVP, auto-rollback to 9V) */
 static uint32_t fastchg_wls_clr = 1; /* default 1: clear latched nu1671 INT_LO/HI during wireless RX mode 1 */
-static uint32_t fastchg_cp = 1; /* default 1: safe 2:1 PPS charge pump (Stage B <= 4.8A / ~45-48W, BUS_OCP=5.5A) */
+static uint32_t fastchg_cp = 1; /* default 1: safe 2:1 PPS charge pump (Stage B+ <= 4.8A / ~48W, sc8585 BUS_OCP=0x16=5.4A) */
 static uint32_t fastchg_cp_ma = 4800;
+static uint32_t fastchg_cp4 = 1; /* default 1: 4:1 PPS on pdo6 (5-20V/4A, target ~60-68W, sc8585 BUS_OCP=0x12=4.8A) */
+static uint32_t fastchg_cp4_ma = 3800;
+static bool cp_is_4to1;
+static bool cp4_blocked;
+static unsigned btc_hot_cnt;
 static uint32_t fastchg_pps_mv;
 static uint32_t fastchg_pps_ma = 3000;
 static uint32_t fastchg_wls;
 static bool fastchg_args_parsed;
+
+/* Read-only live charging telemetry for rear-screen power gauge (reard) */
+SYSCTL_DECL(_kern_hakios);
+static int chg_live_vbus_mv;
+static int chg_live_ibus_ma;
+static int chg_live_power_mw;
+static int chg_live_cp_mode;   /* 0=USB/PD Buck, 2=2:1 PPS, 4=4:1 PPS, 9=QC, 10=Wireless */
+static int chg_live_peak_mw;
+static int chg_live_vbat_mv;
+SYSCTL_INT(_kern_hakios, OID_AUTO, chg_vbus_mv, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &chg_live_vbus_mv, 0, "live charger VBUS in mV");
+SYSCTL_INT(_kern_hakios, OID_AUTO, chg_ibus_ma, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &chg_live_ibus_ma, 0, "live charger total IBUS in mA");
+SYSCTL_INT(_kern_hakios, OID_AUTO, chg_power_mw, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &chg_live_power_mw, 0, "live charging power in mW");
+SYSCTL_INT(_kern_hakios, OID_AUTO, chg_cp_mode, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &chg_live_cp_mode, 0, "live charge mode: 0=Buck/PD, 2=2:1, 4=4:1, 9=QC, 10=WLS");
+SYSCTL_INT(_kern_hakios, OID_AUTO, chg_peak_mw, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &chg_live_peak_mw, 0, "peak charging power this session in mW");
+SYSCTL_INT(_kern_hakios, OID_AUTO, chg_vbat_mv, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &chg_live_vbat_mv, 0, "live battery pack voltage in mV");
 static uint32_t pps5_min_mv, pps5_max_mv, pps5_max_ma;
 static uint32_t pps20_min_mv, pps20_max_mv, pps20_max_ma;
 static unsigned fastchg_next_poll_ms = 1000;
@@ -883,11 +911,16 @@ soccp_fastchg_parse_args(void)
 	PE_parse_boot_argn("wls_clr", &fastchg_wls_clr, sizeof(fastchg_wls_clr));
 	PE_parse_boot_argn("fastchg_cp", &fastchg_cp, sizeof(fastchg_cp));
 	PE_parse_boot_argn("fastchg_cp_ma", &fastchg_cp_ma, sizeof(fastchg_cp_ma));
+	PE_parse_boot_argn("fastchg_cp4", &fastchg_cp4, sizeof(fastchg_cp4));
+	PE_parse_boot_argn("fastchg_cp4_ma", &fastchg_cp4_ma, sizeof(fastchg_cp4_ma));
 	PE_parse_boot_argn("fastchg_pps_mv", &fastchg_pps_mv, sizeof(fastchg_pps_mv));
 	PE_parse_boot_argn("fastchg_pps_ma", &fastchg_pps_ma, sizeof(fastchg_pps_ma));
 	PE_parse_boot_argn("fastchg_wls", &fastchg_wls, sizeof(fastchg_wls));
 	if (fastchg_cp_ma > 5000) {
 		fastchg_cp_ma = 5000;
+	}
+	if (fastchg_cp4_ma > 4000) {
+		fastchg_cp4_ma = 4000;
 	}
 	if (fastchg_pps_ma > 3000) {
 		fastchg_pps_ma = 3000;
@@ -1015,6 +1048,31 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		    chg_type, chg_sts, pd_type, pps_max, pps_cur, pack_vbat, (int32_t)pack_ibat, wls_icl, wls_curr);
 	}
 	*last_vbus = vbus_mv;
+	if (plugged) {
+		int bmv = 0, bma = 0, btc = 0;
+		bool bq_ok = hakios_bq_live(&bmv, &bma, &btc);
+		int mode = cp_active ? (cp_is_4to1 ? 4 : 2) : (qc12_active || qc_requested ? 9 : 0);
+		int pw_mw = (bq_ok && bmv > 0 && bma > 0)
+		    ? (int)(((int64_t)bmv * (int64_t)bma) / 1000)
+		    : (int)(((int64_t)vbus_mv * (int64_t)ibus_ma) / 1000);
+		chg_live_vbus_mv = (int)vbus_mv;
+		chg_live_ibus_ma = (int)ibus_ma;
+		chg_live_vbat_mv = bq_ok ? bmv : (int)pack_vbat;
+		chg_live_power_mw = pw_mw;
+		chg_live_cp_mode = mode;
+		if ((uint32_t)pw_mw > peak_mw && bq_ok && bma > 0) {
+			chg_live_peak_mw = pw_mw;
+		} else if ((int)peak_mw > chg_live_peak_mw) {
+			chg_live_peak_mw = (int)peak_mw;
+		} else if (pw_mw > chg_live_peak_mw) {
+			chg_live_peak_mw = pw_mw;
+		}
+	} else if (!wls_seen) {
+		chg_live_vbus_mv = 0;
+		chg_live_ibus_ma = 0;
+		chg_live_power_mw = 0;
+		chg_live_cp_mode = 0;
+	}
 
 	/* Periodic chg_hist replay so key events survive the 1 MB boot_b tail drop */
 	{
@@ -1055,12 +1113,20 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			cp_stalls = 0;
 			cp_vreq_mv = 0;
 			cp_ireq_ma = 0;
+			cp_is_4to1 = false;
+			cp4_blocked = false;
+			btc_hot_cnt = 0;
 			pd_caps_logged = false;
 			last_caps_pd_type = 0;
 			icl_writes = 0;
 			last_fcc_ma = 0;
 			fcc_fails = 0;
 			peak_mw = 0;
+			chg_live_vbus_mv = 0;
+			chg_live_ibus_ma = 0;
+			chg_live_power_mw = 0;
+			chg_live_cp_mode = 0;
+			chg_live_peak_mw = 0;
 			pps5_min_mv = pps5_max_mv = pps5_max_ma = 0;
 			pps20_min_mv = pps20_max_mv = pps20_max_ma = 0;
 		}
@@ -1072,6 +1138,14 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 			wls_poll_cnt = 0;
 			if (bq_ok && bma > 50) {
 				char wsnap[96] = { 0 };
+				chg_live_vbus_mv = 0;
+				chg_live_ibus_ma = bma;
+				chg_live_vbat_mv = bmv;
+				chg_live_power_mw = (bmv > 0) ? (int)(((int64_t)bmv * (int64_t)bma) / 1000) : 0;
+				chg_live_cp_mode = 10;
+				if (chg_live_power_mw > chg_live_peak_mw) {
+					chg_live_peak_mw = chg_live_power_mw;
+				}
 				bool w_ok = hakios_wls_probe_snap("wls_chg", wsnap, sizeof(wsnap));
 				if (w_ok != wls_seen) {
 					wls_seen = w_ok;
@@ -1220,35 +1294,70 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		bool bq_ok = hakios_bq_live(&bmv, &bma, &btc);
 		bool adc_ok = hakios_cp_read_adc(raw, &r0b, &r11);
 		const char *abort_why = NULL;
+		const char *tag = cp_is_4to1 ? "cp4to1" : "cp2to1";
+		int cv_bmv = cp_is_4to1 ? 4330 : 4350;
+		int max_bmv = 4400;
+		int max_bma = cp_is_4to1 ? 15000 : 9500;
+		uint32_t min_vbus = cp_is_4to1 ? 12000u : 6500u;
 
+		if (bq_ok && btc >= 42) {
+			btc_hot_cnt++;
+		} else {
+			btc_hot_cnt = 0;
+		}
+		if (bq_ok && bma > 0) {
+			uint32_t bq_mw = ((uint32_t)bmv * (uint32_t)bma) / 1000u;
+			if (bq_mw >= peak_mw + 1000u) {
+				peak_mw = bq_mw;
+				chg_hist_add("r=%u PK %umW v=%u bq=%d/%d/%d %s",
+				    round, bq_mw, vbus_mv, bmv, bma, btc, cp_is_4to1 ? "4:1" : "2:1");
+			}
+		}
 		if (!adc_ok || r11 != 0) {
 			abort_why = "sc8585 fault/int";
 		} else if ((r0b & 0x80) == 0) {
 			abort_why = "chg_en dropped";
-		} else if (!bq_ok || bmv >= 4400 || btc >= 43 || bma >= 9500) {
+		} else if (!bq_ok || bma >= max_bma || btc >= 45 || btc_hot_cnt >= 2) {
 			abort_why = "battery safety";
-		} else if (!ok_vbus || vbus_mv < 6500) {
+		} else if (bmv >= max_bmv) {
+			abort_why = "cv done";
+		} else if (!ok_vbus || vbus_mv < min_vbus) {
 			abort_why = "vbus drop";
-		} else if (ok_ibus && ibus_ma < 300) {
-			if (++cp_stalls >= 3) {
-				abort_why = "ibus stall";
-			}
 		} else {
-			cp_stalls = 0;
+			uint32_t cp_i = (raw[0] < 32768u) ? ((uint32_t)raw[0] * 1875u / 1000u) : 0u;
+			chg_live_ibus_ma = (int)(ibus_ma + cp_i);
+			if (ok_ibus && (ibus_ma + cp_i) < 300u) {
+				if (++cp_stalls >= 3) {
+					abort_why = "ibus stall";
+				}
+			} else {
+				cp_stalls = 0;
+			}
 		}
-
 		if (abort_why != NULL) {
-			bool fault_exit = (strnstr(abort_why, "fault", 20) != NULL ||
+			bool is_cv = strnstr(abort_why, "cv done", 10) != NULL;
+			bool fault_exit = !is_cv && (cp_is_4to1 || strnstr(abort_why, "fault", 24) != NULL ||
 			    strnstr(abort_why, "safety", 20) != NULL);
 			uint32_t safe_mv = fault_exit ? 5000u : 9000u;
-			chg_hist_add("r=%u CP_EXIT(%s) v=%u i=%u r0b=%#x r11=%#x ->%umV",
-			    round, abort_why, vbus_mv, ibus_ma, r0b, r11, safe_mv);
-			say("soccp: cp2to1: EXIT (%s) vbus=%u ibus=%u bq=%d/%d/%d r0b=%#x r11=%#x -> %umV/3A\n",
-			    abort_why, vbus_mv, ibus_ma, bmv, bma, btc, r0b, r11, safe_mv);
+			chg_hist_add("r=%u %s_EXIT(%s) v=%u i=%u bq=%d/%d/%d r0b=%#x r11=%#x ->%umV",
+			    round, cp_is_4to1 ? "CP4" : "CP", abort_why, vbus_mv, ibus_ma, bmv, bma, btc, r0b, r11, safe_mv);
+			say("soccp: %s: EXIT (%s) vbus=%u ibus=%u bq=%d/%d/%d r0b=%#x r11=%#x -> %umV/3A\n",
+			    tag, abort_why, vbus_mv, ibus_ma, bmv, bma, btc, r0b, r11, safe_mv);
 			(void)hakios_cp_enable(false);
+			if (!is_cv) {
+				hakios_chg_dump_fault(abort_why);
+			}
+			if (cp_is_4to1) {
+				cp4_blocked = true;
+				if (strnstr(abort_why, "fault", 24) != NULL || strnstr(abort_why, "safety", 20) != NULL) {
+					cp_blocked = true;
+				}
+			} else {
+				cp_blocked = true;
+			}
 			cp_active = false;
-			cp_blocked = true;
-			hakios_chg_dump_fault(abort_why);
+			cp_is_4to1 = false;
+			btc_hot_cnt = 0;
 			(void)mca_write_u32(MCA_PROP_USB_ICL, 3000);
 			(void)mca_write_u32(MCA_PROP_CHG_CURRENT, 3000);
 			last_fcc_ma = 3000;
@@ -1259,36 +1368,54 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 		/*
 		 * Total adapter current = PMIC buck ibus_ma + sc8585 IBUS_ADC.
 		 * From sc8581.ko cp_get_adc_data (chip_id=4): IBUS_mA = raw[0] * 1875 / 1000.
-		 * Comparing buck-only ibus_ma (~991 mA) against cp_ireq_ma kept Stage A stuck at 2000 mA.
 		 */
 		uint32_t cp_ibus_ma = (raw[0] < 32768u) ? ((uint32_t)raw[0] * 1875u / 1000u) : 0u;
 		uint32_t eff_ibus_ma = ibus_ma + cp_ibus_ma;
-		uint32_t target_ma = fastchg_cp_ma;
-		if (pps5_max_ma > 0 && target_ma > pps5_max_ma) {
-			target_ma = pps5_max_ma;
+		uint32_t target_ma = cp_is_4to1 ? fastchg_cp4_ma : fastchg_cp_ma;
+		uint32_t pps_max_ma = cp_is_4to1 ? pps20_max_ma : pps5_max_ma;
+		uint32_t pps_min_mv = cp_is_4to1 ? pps20_min_mv : pps5_min_mv;
+		uint32_t pps_max_mv = cp_is_4to1 ? pps20_max_mv : pps5_max_mv;
+		uint32_t cp_cap_ma = cp_is_4to1 ? 3700u : 4200u;
+		int bma_soft = cp_is_4to1 ? 13500 : 8400;
+		int bma_hard = cp_is_4to1 ? 14200 : 8800;
+		uint32_t v_step = cp_is_4to1 ? 80u : 40u;
+
+		if (pps_max_ma > 0 && target_ma > pps_max_ma) {
+			target_ma = pps_max_ma;
 		}
-		if (eff_ibus_ma + 400 >= cp_ireq_ma && bma < 8400 && cp_ibus_ma < 4200u) {
-			if (cp_ireq_ma + 500 <= target_ma) {
-				cp_ireq_ma += 500;
+		/* Soft CV taper before max_bmv to avoid abrupt 37W -> 0W cliff. */
+		if (bmv >= cv_bmv) {
+			uint32_t taper_step = cp_is_4to1 ? 300u : 350u;
+			if (cp_ireq_ma > 1500u + taper_step) {
+				cp_ireq_ma -= taper_step;
+			} else if (cp_ireq_ma > 1500u) {
+				cp_ireq_ma = 1500u;
+			}
+		} else if (eff_ibus_ma + 400 >= cp_ireq_ma && bma < bma_soft && cp_ibus_ma < cp_cap_ma) {
+			uint32_t i_step = cp_is_4to1 ? 400u : 500u;
+			if (cp_ireq_ma + i_step <= target_ma) {
+				cp_ireq_ma += i_step;
 			} else if (cp_ireq_ma < target_ma) {
 				cp_ireq_ma = target_ma;
 			}
 		}
-		uint32_t vmax = (uint32_t)bmv * 2u + 1200u;
-		if (vmax > 10200u) {
-			vmax = 10200u;
+		uint32_t vmax = cp_is_4to1 ? ((uint32_t)bmv * 4u + 1800u) : ((uint32_t)bmv * 2u + 1200u);
+		uint32_t v_ceil = cp_is_4to1 ? 19200u : 10200u;
+		if (vmax > v_ceil) {
+			vmax = v_ceil;
 		}
-		if (pps5_max_mv > 0 && vmax > pps5_max_mv) {
-			vmax = pps5_max_mv;
+		if (pps_max_mv > 0 && vmax > pps_max_mv) {
+			vmax = pps_max_mv;
 		}
 		uint32_t new_v = cp_vreq_mv;
-		if (bma > 8800 || cp_ibus_ma > 4200u || eff_ibus_ma > cp_ireq_ma + 200) {
-			if (new_v >= pps5_min_mv + 40) {
-				new_v -= 40;
+		if (bma > bma_hard || cp_ibus_ma > cp_cap_ma + 100u || eff_ibus_ma > cp_ireq_ma + 200u ||
+		    bmv >= cv_bmv + 20) {
+			if (new_v >= pps_min_mv + v_step) {
+				new_v -= v_step;
 			}
-		} else if (eff_ibus_ma + 250 < cp_ireq_ma && bma < 8400 && cp_ibus_ma < 4100u &&
-		    new_v + 40 <= vmax) {
-			new_v += 40;
+		} else if (bmv < cv_bmv && eff_ibus_ma + 250 < cp_ireq_ma && bma < bma_soft &&
+		    cp_ibus_ma < cp_cap_ma && new_v + v_step <= vmax) {
+			new_v += v_step;
 		}
 		if (new_v != cp_vreq_mv || round % 2 == 0) {
 			bool w = soccp_select_pps(new_v, cp_ireq_ma);
@@ -1296,84 +1423,135 @@ soccp_mca_fastchg_step(unsigned round, uint32_t *last_vbus)
 				cp_vreq_mv = new_v;
 			}
 		}
-		say("soccp: cp2to1: req=%u/%u vbus=%u ibus=%u cp=%u eff=%u bq=%dmV/%dmA/%dC adc=%u,%u,%u,%u,%u,%u r0b=%#x r11=%#x\n",
-		    cp_vreq_mv, cp_ireq_ma, vbus_mv, ibus_ma, cp_ibus_ma, eff_ibus_ma, bmv, bma, btc,
+		say("soccp: %s: req=%u/%u vbus=%u ibus=%u cp=%u eff=%u bq=%dmV/%dmA/%dC adc=%u,%u,%u,%u,%u,%u r0b=%#x r11=%#x\n",
+		    tag, cp_vreq_mv, cp_ireq_ma, vbus_mv, ibus_ma, cp_ibus_ma, eff_ibus_ma, bmv, bma, btc,
 		    raw[0], raw[1], raw[2], raw[4], raw[5], raw[6], r0b, r11);
 		fastchg_next_poll_ms = 1000;
 		return;
 	}
 
-	/* Try entering safe 2:1 PPS charge pump when pdo5 (5-11V/5A) is present */
-	if (fastchg_cp && !cp_blocked && pd_type == 11 && pps5_max_ma >= 3000 && pps5_max_mv >= 10000 &&
-	    hakios_chg_ovpgate_on()) {
+	/* Try entering 4:1 PPS charge pump (pdo6: 5-20V/4A, target ~60-68W) first, then fall back to 2:1 (pdo5: ~48W) */
+	if ((fastchg_cp4 || fastchg_cp) && !cp_blocked && pd_type == 11 && hakios_chg_ovpgate_on()) {
 		int bmv = 0, bma = 0, btc = 0;
 		if (hakios_bq_live(&bmv, &bma, &btc) && bmv >= 3200 && bmv < 4300 && btc >= 15 && btc <= 40) {
-			if (hakios_cp_prep_2to1()) {
-				uint32_t v0 = (uint32_t)bmv * 2u + 350u;
-				if (v0 < pps5_min_mv) {
-					v0 = pps5_min_mv;
+			bool try4 = fastchg_cp4 && !cp4_blocked && pps20_max_ma >= 3500 && pps20_max_mv >= 19000 &&
+			    bmv < 4250 && btc <= 38;
+			bool use4 = false;
+			bool prepped = false;
+
+			if (try4 && hakios_cp_prep_4to1()) {
+				use4 = true;
+				prepped = true;
+			} else if (fastchg_cp && pps5_max_ma >= 3000 && pps5_max_mv >= 10000 &&
+			    vbus_mv < 11000u && hakios_cp_prep_2to1()) {
+				use4 = false;
+				prepped = true;
+			}
+			if (prepped) {
+				const char *tag = use4 ? "cp4to1" : "cp2to1";
+				uint32_t ratio = use4 ? 4u : 2u;
+				uint32_t p_min = use4 ? pps20_min_mv : pps5_min_mv;
+				uint32_t p_max = use4 ? pps20_max_mv : pps5_max_mv;
+				uint32_t v0 = (uint32_t)bmv * ratio + (use4 ? 450u : 350u);
+				uint32_t v0_cap = use4 ? 18500u : 9600u;
+				if (v0 < p_min) {
+					v0 = p_min;
 				}
-				if (v0 > 9600u) {
-					v0 = 9600u;
+				if (v0 > v0_cap) {
+					v0 = v0_cap;
 				}
-				if (pps5_max_mv > 0 && v0 > pps5_max_mv) {
-					v0 = pps5_max_mv;
+				if (p_max > 0 && v0 > p_max) {
+					v0 = p_max;
 				}
-				uint32_t i0 = 2000u;
-				/* Lower PMIC buck ICL to 1000 mA (per DTB buck_icl_fcc_curr=[1000,3000]) before PPS voltage check */
+				uint32_t i0 = use4 ? 1500u : 2000u;
+				uint32_t lo_tol = use4 ? 400u : 150u;
+				uint32_t hi_tol = use4 ? 1200u : 800u;
+				uint32_t tgt_mv = (uint32_t)bmv * ratio;
+				uint32_t lo_mv = tgt_mv > lo_tol ? tgt_mv - lo_tol : 0u;
+				uint32_t hi_mv = tgt_mv + hi_tol;
 				(void)mca_write_u32(MCA_PROP_USB_ICL, 1000);
 				bool w_pps = soccp_select_pps(v0, i0);
 				uint32_t vchk = 0, ichk = 0;
 				bool ok_chk = false;
 
-				delay_for_interval(600, NSEC_PER_MSEC);
-				ok_chk = mca_read_u32(MCA_PROP_BUS_VOLT, &vchk);
-				(void)mca_read_u32(MCA_PROP_BUS_CURR, &ichk);
-				vchk /= 1000u;
-				ichk /= 1000u;
-				say("soccp: cp2to1: pre-pps req=%u/%u -> %d chk ok=%d vbus=%u ibus=%u (2*vbat=%d)\n",
-				    v0, i0, w_pps, ok_chk, vchk, ichk, bmv * 2);
-				if (w_pps && ok_chk && vchk >= (uint32_t)bmv * 2u - 100u &&
-				    vchk <= (uint32_t)bmv * 2u + 800u) {
-					if (hakios_cp_enable(true)) {
-						uint16_t raw[7] = { 0 };
-						uint8_t r0b = 0, r11 = 0;
-						uint32_t v2 = 0, i2 = 0;
-
+				if (w_pps) {
+					/* Poll up to 3.0s so 5V -> 17-18V (4:1) PPS ramps have time to settle. */
+					for (int k = 0; k < 12; k++) {
 						delay_for_interval(250, NSEC_PER_MSEC);
-						(void)mca_read_u32(MCA_PROP_BUS_VOLT, &v2);
-						(void)mca_read_u32(MCA_PROP_BUS_CURR, &i2);
-						v2 /= 1000u;
-						i2 /= 1000u;
-						bool adc_ok = hakios_cp_read_adc(raw, &r0b, &r11);
-						if (adc_ok && r11 == 0 && (r0b & 0x80) != 0 && v2 >= 6500) {
-							cp_active = true;
-							cp_vreq_mv = v0;
-							cp_ireq_ma = i0;
-							cp_stalls = 0;
-							hv_requested = true;
-							chg_hist_add("r=%u CP_LOCK v=%u i=%u r11=%#x", round, v2, i2, r11);
-							say("soccp: cp2to1: LOCKED! vbus=%u ibus=%u adc=%u,%u,%u,%u,%u,%u r0b=%#x r11=%#x\n",
-							    v2, i2, raw[0], raw[1], raw[2], raw[4], raw[5], raw[6], r0b, r11);
-							fastchg_next_poll_ms = 1000;
-							return;
+						ok_chk = mca_read_u32(MCA_PROP_BUS_VOLT, &vchk);
+						(void)mca_read_u32(MCA_PROP_BUS_CURR, &ichk);
+						vchk /= 1000u;
+						ichk /= 1000u;
+						if (ok_chk && (vchk < 3500u || (vchk >= lo_mv && vchk <= hi_mv))) {
+							break;
 						}
-						say("soccp: cp2to1: post-en abort vbus=%u ibus=%u adc_ok=%d r0b=%#x r11=%#x\n",
-						    v2, i2, adc_ok, r0b, r11);
-						(void)hakios_cp_enable(false);
 					}
-					hakios_chg_dump_fault("cp2to1 enable failed");
+				}
+				say("soccp: %s: pre-pps req=%u/%u -> %d chk ok=%d vbus=%u ibus=%u (%u*vbat=%u)\n",
+				    tag, v0, i0, w_pps, ok_chk, vchk, ichk, ratio, tgt_mv);
+				if (!(w_pps && ok_chk && vchk >= lo_mv && vchk <= hi_mv)) {
+					chg_hist_add("r=%u %s_PRE w=%d o=%d v=%u t=%u req=%u",
+					    round, use4 ? "CP4" : "CP", w_pps, ok_chk, vchk, tgt_mv, v0);
+				} else if (!hakios_cp_enable(true)) {
+					chg_hist_add("r=%u %s_EN_REFUSE v=%u", round, use4 ? "CP4" : "CP", vchk);
+					hakios_chg_dump_fault(use4 ? "cp4to1 enable refused" : "cp2to1 enable refused");
+				} else {
+					uint16_t raw[7] = { 0 };
+					uint8_t r0b = 0, r11 = 0;
+					uint32_t v2 = 0, i2 = 0;
+
+					delay_for_interval(250, NSEC_PER_MSEC);
+					(void)mca_read_u32(MCA_PROP_BUS_VOLT, &v2);
+					(void)mca_read_u32(MCA_PROP_BUS_CURR, &i2);
+					v2 /= 1000u;
+					i2 /= 1000u;
+					bool adc_ok = hakios_cp_read_adc(raw, &r0b, &r11);
+					uint32_t min_lock = use4 ? 12000u : 6500u;
+					if (adc_ok && r11 == 0 && (r0b & 0x80) != 0 && v2 >= min_lock) {
+						cp_active = true;
+						cp_is_4to1 = use4;
+						cp_vreq_mv = v0;
+						cp_ireq_ma = i0;
+						cp_stalls = 0;
+						btc_hot_cnt = 0;
+						hv_requested = true;
+						chg_hist_add("r=%u %s_LOCK v=%u i=%u r11=%#x", round, use4 ? "CP4" : "CP", v2, i2, r11);
+						say("soccp: %s: LOCKED! vbus=%u ibus=%u adc=%u,%u,%u,%u,%u,%u r0b=%#x r11=%#x\n",
+						    tag, v2, i2, raw[0], raw[1], raw[2], raw[4], raw[5], raw[6], r0b, r11);
+						fastchg_next_poll_ms = 1000;
+						return;
+					}
+					chg_hist_add("r=%u %s_POST v=%u a=%d r0b=%#x r11=%#x",
+					    round, use4 ? "CP4" : "CP", v2, adc_ok, r0b, r11);
+					say("soccp: %s: post-en abort vbus=%u ibus=%u adc_ok=%d r0b=%#x r11=%#x\n",
+					    tag, v2, i2, adc_ok, r0b, r11);
+					(void)hakios_cp_enable(false);
+					hakios_chg_dump_fault(use4 ? "cp4to1 enable failed" : "cp2to1 enable failed");
 				}
 				(void)mca_write_u32(MCA_PROP_USB_ICL, 3000);
 				(void)mca_write_u32(MCA_PROP_CHG_CURRENT, 3000);
 				last_fcc_ma = 3000;
-				cp_blocked = true;
-				chg_hist_add("r=%u CP_ABORT", round);
-				say("soccp: cp2to1: aborted, falling back to 9V/3A buck\n");
-				(void)mca_write_u32(MCA_PROP_PD_SET_FIXED_VOLT, 9000);
+				cp_is_4to1 = false;
+				if (use4) {
+					uint32_t vdown = 0;
+					cp4_blocked = true;
+					say("soccp: cp4to1: aborted, stepping back to 5V before trying 2:1\n");
+					(void)mca_write_u32(MCA_PROP_PD_SET_FIXED_VOLT, 5000);
+					for (int k = 0; k < 6; k++) {
+						delay_for_interval(250, NSEC_PER_MSEC);
+						if (mca_read_u32(MCA_PROP_BUS_VOLT, &vdown) && (vdown / 1000u) < 11000u) {
+							break;
+						}
+					}
+				} else {
+					cp_blocked = true;
+					say("soccp: cp2to1: aborted, falling back to 9V/3A buck\n");
+					(void)mca_write_u32(MCA_PROP_PD_SET_FIXED_VOLT, 9000);
+				}
 			} else {
 				cp_blocked = true;
-				say("soccp: cp2to1: prep_2to1 failed, staying on buck\n");
+				chg_hist_add("r=%u CP_PREP_FAIL try4=%d", round, try4);
+				say("soccp: cp: prep failed, staying on buck\n");
 			}
 		}
 	}

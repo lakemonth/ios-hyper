@@ -142,6 +142,36 @@ tags yet, so the current work is one section.
 - The phone can make its own sign-in codes: a wrong path kept them from ever being asked for. Please read the warning in the
   Apple ID guide before signing in
 
+## 2026-12-26
+
+- Camera: each preview picture is copied out of the GPU's memory much faster (11 ms to 1 ms for the self-test's picture on a Xiaomi
+  17 Pro Max): the memory is mapped cached now. The camera service also takes an emptied picture handler from iOS instead of
+  calling it. Both found by lakemonth.
+- Wi-Fi: up to 128 networks of a scan are kept instead of 32. In crowded places the list was full at every scan and the weakest
+  networks, mostly 5 GHz ones, were left out. Each channel is now listened to for two beacons instead of one, so a scan
+  takes a few seconds longer (#32).
+- The Home Screen no longer restarts by itself on some starts: the saved device settings were thrown away whenever the loader had
+  picked another memory address
+- New option, off by default: `siri_look=1` (build with `BOOT_ARGS_EXTRA="siri_look=1"`) gives Siri iOS 27's own Apple Intelligence
+  look: the light around the screen, the new icon in Settings and the new Siri page. **It is the look only.** Siri answers as
+  before; rewriting, summaries and the smarter Siri do not work, because Apple's models are locked and do not open on this phone.
+  Leave the switches on that page alone: they are Apple's own and could start Apple's sign-up with your Apple ID.
+- Wi-Fi: some routers make the Wi-Fi chip announce a block-ack session right after the phone joins. The driver took that notice for
+  an error and Wi-Fi went down. It is accepted now. Found and fixed by lakemonth.
+- Camera: videos are saved again. Camera asked for HEVC, which here is Apple's software encoder: its first picture came seconds
+  after the recording began, and the file was never finished. Videos are now H.264, by the encoder screen recording uses.
+  The file `/private/var/tmp/camera-hevc` turns this off.
+- Camera opens much faster
+- Camera videos play from start to end
+- Photos show the same area as the preview
+- OpenGL games run faster: the GPU puts each picture on the screen itself (Minecraft: about 48 to 60 frames a second on a Xiaomi
+  17 Pro Max). `gl_direct=0` turns this off.
+- Photos: the helper that converts pictures no longer crashes
+- Metal: PUBG Mobile, Call of Duty: Mobile and Genshin Impact draw again: depth and stencil in two textures, a pass that reads its own
+  depth, and shaders of older compilers.
+- The Dynamic Island and the status bar sit 2 points higher, closer to the camera (by lakemonth, #33). A height you set yourself now
+  applies to the status bar in apps too.
+
 ## 2026-12-24
 
 - Apps installed from the Home Screen no longer get damaged files ("Could not sign", or an app that does not open): install such apps again

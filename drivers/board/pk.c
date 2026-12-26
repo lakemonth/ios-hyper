@@ -2579,13 +2579,14 @@ hakios_pk_start(void)
 					link_stale_beats = weak_rssi_beats = 0;
 				} else {
 					int rssi = (int)wifi_wmi.peer_rssi;
-					if (wifi_wmi.peer_stats != beat_pstats) {
-						link_stale_beats = 0;
-						weak_rssi_beats = (rssi < -92 && rssi > -120) ? weak_rssi_beats + 1 : 0;
-					} else if (wifi_rx.received != beat_rx) {
+					/* Do not let cached peer_stats replies hide a dead AP: require actual RX progress */
+					if (wifi_rx.received != beat_rx) {
 						link_stale_beats = 0;
 					} else {
 						link_stale_beats++;
+					}
+					if (wifi_wmi.peer_stats != beat_pstats) {
+						weak_rssi_beats = (rssi < -90 && rssi > -120) ? weak_rssi_beats + 1 : 0;
 					}
 					beat_rx = wifi_rx.received;
 					beat_pstats = wifi_wmi.peer_stats;
@@ -2595,7 +2596,7 @@ hakios_pk_start(void)
 					pk_note("link: RX rate %u kb/s, TX rate %u kb/s, signal %d dBm, answer %u",
 					    wifi_wmi.peer_rx_kbps, wifi_wmi.peer_tx_kbps, (int)wifi_wmi.peer_rssi, wifi_wmi.peer_stats);
 				}
-				if (link_stale_beats >= 3 || weak_rssi_beats >= 3) {
+				if (link_stale_beats >= 4 || weak_rssi_beats >= 3) {
 					PeachNetRequest leave_req;
 
 					pk_note("link lost: stale=%u weak=%u rssi=%d rx=%llu pstats=%u -> leaving",
@@ -2711,7 +2712,7 @@ hakios_pk_start(void)
 static LCK_GRP_DECLARE(pk_grp, "hakios_pk");
 static LCK_MTX_DECLARE(pk_lock, &pk_grp);
 static PeachNetRequest pk_request;
-static unsigned pk_state = PeachNetStarting, pk_scan_pending, pk_join_pending, pk_leave_pending, pk_online, pk_radio_up;
+static unsigned pk_state = PeachNetStarting, pk_scan_pending, pk_scan_is_directed, pk_join_pending, pk_leave_pending, pk_online, pk_radio_up;
 static int pk_error, pk_join_result;
 static uint32_t pk_scan_gen, pk_join_gen, pk_leave_gen;
 static PeachWmiBss pk_bss[PEACH_WMI_BSS_ENTRIES], pk_current;
@@ -2745,6 +2746,7 @@ peach_net_request(const PeachNetRequest *request)
 		pk_request = *request;
 		if (request->action == PeachControlScan) {
 			pk_scan_pending = 1;
+			pk_scan_is_directed = request->scan_ssid_bytes > 0 && request->scan_ssid_bytes <= 32;
 		} else if (request->action == PeachControlJoin) {
 			pk_join_pending = 1;
 		} else {
@@ -2817,13 +2819,38 @@ peach_net_status(const PeachWmi *w, unsigned state, int error)
 		pk_channel_count = w->channel_count < PEACH_WMI_SCAN_CHANNELS ? w->channel_count : PEACH_WMI_SCAN_CHANNELS;
 		memcpy(pk_channels, w->channels, pk_channel_count * sizeof(pk_channels[0]));
 		if (w->scan_finished && !w->scan_active && w->scan_done) {
-			pk_bss_count = w->bss_count < PEACH_WMI_BSS_ENTRIES ? w->bss_count : PEACH_WMI_BSS_ENTRIES;
-			memcpy(pk_bss, w->bss, pk_bss_count * sizeof(pk_bss[0]));
-			pk_bss_at_us = wifi_now(NULL);
+			unsigned ncopy = w->bss_count < PEACH_WMI_BSS_ENTRIES ? w->bss_count : PEACH_WMI_BSS_ENTRIES;
+			if (pk_scan_is_directed) {
+				/* Merge directed probe hits without wiping visible APs from pk_bss[]. */
+				for (unsigned i = 0; i < ncopy; i++) {
+					unsigned j;
+					for (j = 0; j < pk_bss_count && memcmp(pk_bss[j].bssid, w->bss[i].bssid, 6) != 0; j++) {}
+					if (j < pk_bss_count) {
+						pk_bss[j] = w->bss[i];
+					} else if (pk_bss_count < PEACH_WMI_BSS_ENTRIES) {
+						pk_bss[pk_bss_count++] = w->bss[i];
+					} else {
+						unsigned weakest = 0;
+						for (unsigned k = 1; k < pk_bss_count; k++) {
+							if (pk_bss[k].rssi < pk_bss[weakest].rssi) {
+								weakest = k;
+							}
+						}
+						if (w->bss[i].rssi > pk_bss[weakest].rssi) {
+							pk_bss[weakest] = w->bss[i];
+						}
+					}
+				}
+			} else {
+				pk_bss_count = ncopy;
+				memcpy(pk_bss, w->bss, pk_bss_count * sizeof(pk_bss[0]));
+				pk_bss_at_us = wifi_now(NULL);
+			}
 		}
 	}
 	if (scan_done) {
 		pk_scan_pending = 0;
+		pk_scan_is_directed = 0;
 		pk_scan_gen++;
 	}
 	if (join_done) {
@@ -3086,16 +3113,19 @@ static int
 sta_scan(const struct hakios_sta_scan *what)
 {
 	uint32_t min_s = pk_arg("nw_pk_scan_s", 10);
+	unsigned want_ssid = (what != NULL && what->ssid_length > 0 && what->ssid_length <= 32) ? what->ssid_length : 0;
 	PeachNetRequest r;
 	int err;
 
-	(void)what;
 	if (!pk_radio_up) {
 		return pk_bss_count ? 0 : ENETDOWN;
 	}
-	/* joined, or a scan heard something not long ago: what it heard (a passive sweep takes the radio off its channel) */
+	/* Keep radio on-channel while connected and debounce passive sweeps (no directed active scan). */
 	if (pk_online || pk_join_pending || (pk_bss_count != 0 && wifi_now(NULL) - pk_bss_at_us < (uint64_t)min_s * 1000000)) {
 		return 0;
+	}
+	if (want_ssid) {
+		pk_note("scan target %.*s (kept passive)", (int)want_ssid, what->ssid);
 	}
 	bzero(&r, sizeof(r));
 	r.action = PeachControlScan;
@@ -3152,6 +3182,10 @@ sta_join(const struct hakios_sta_join *what)
 	int err;
 
 	if (!pk_radio_up) {
+		static unsigned down_logs;
+		if (down_logs++ < 8) {
+			pk_note("sta_join ENETDOWN: radio down (state=%u err=%d)", pk_state, pk_error);
+		}
 		return ENETDOWN;
 	}
 	if (what->ssid_length == 0 || what->ssid_length > 32) {
@@ -3211,7 +3245,9 @@ sta_state(struct hakios_sta_state *state)
 		 */
 		state->phase = HAKIOS_STA_JOINED;
 		pk_bss_to_sta(&pk_current, &state->bss);
-		if (state->bss.rssi == 0 || state->bss.rssi < -100) {
+		if (wifi_wmi.peer_stats != 0 && (int)wifi_wmi.peer_rssi < 0 && (int)wifi_wmi.peer_rssi > -110) {
+			state->bss.rssi = (int16_t)wifi_wmi.peer_rssi;
+		} else if (state->bss.rssi == 0 || state->bss.rssi < -100) {
 			state->bss.rssi = -65;
 		}
 	} else if (pk_join_pending) {

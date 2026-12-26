@@ -269,7 +269,7 @@ static int poke;
 /* (2026-12-11, owner for the calls default kernel: "back to 80/70" -- 85/77 gave no gain in the bench; th_gtrip=850 th_gclear=770
  * still picks the 12-10 values) */
 /* (2026-12-18, local tuning) 82/74 C balanced guard: cooler than 85/77 while recovering cleanly without sticky 422 MHz lock; 100 C critical and hardware LMh intact. */
-static struct th_policy guard_policy = { 820, 740, 1000 };
+static struct th_policy guard_policy = { 760, 680, 960 }; /* 2026-12-26: cooler music/rear guard (was 820/740/1000; new23 hit 98.8C) */
 static TUNABLE(uint32_t, guard_on, "th_guard", 1);
 static volatile uint32_t guard;                 /* 0 to TH_GUARD_MOST */
 static bool guard_may_park, guard_parked;
@@ -318,7 +318,7 @@ guard_park(bool park)
  * cools within a second of their stopping, and given back at once they made it again as fast -- 66 -> 81 -> 101.5 C, parked,
  * back, again, through iOS's whole start-up (dd4-120). Looked at every look the guard is at 0 (guard_look_idle()).
  */
-#define TH_GUARD_PARK_S         20
+#define TH_GUARD_PARK_S         45 /* 2026-12-26: stop 20s unpark->98.8C thrashing */
 static uint64_t guard_parked_at;
 
 static void

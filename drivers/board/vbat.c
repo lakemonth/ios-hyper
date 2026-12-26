@@ -59,11 +59,14 @@ static vm_offset_t vbat_tlmm;
 #define SC8585_ADDR             0x6e    /* driven by sc8581.ko in HyperOS */
 #define SC8581_REG_BAT_OVP      0x01    /* bit 7: DIS (0=en); [4:0]: (mV - 4450) / 25 (0x08 = 4650 mV) */
 #define SC8581_REG_VUSB_OVP     0x03    /* bit 7: VUSB_OVP_DIS (0=enabled); [3:0]: 0x0f=6.5V, 0x03=14.0V */
-#define SC8581_VUSB_OVP_14V     0x03    /* matches popsicle-hyperos.dtb usb-ovp-threshold[1]=14000 mV */
+#define SC8581_VUSB_OVP_14V     0x03    /* sc8585 (chip_id=4): (14000 - 11000)/1000 = 0x03 */
+#define SC8581_VUSB_OVP_22V     0x0b    /* sc8585 (chip_id=4): (22000 - 11000)/1000 = 0x0b for 4:1 20V PPS */
 #define SC8581_REG_VBUS_OVP     0x05    /* sc8585 [5:2]: VBUS_OVP (4:1:15000+n*800, 2:1:7500+n*400 mV), [1:0]: OUT_OVP */
 #define SC8581_VBUS_OVP_2TO1    0x2e    /* sc8585 2:1: 11.9V VBUS_OVP (0x0b<<2=0x2c) | 5.0V OUT_OVP (0x02) */
-#define SC8581_REG_BUS_OCP      0x06    /* bit 7: DIS (0=en); [4:0]: (mA - 2500) / 250 (0x0c = 5500 mA) */
-#define SC8581_BUS_OCP_2TO1     0x0c    /* Stage B: 5.5A OCP for 4.8A 2:1 PPS (up from 4.5A) */
+#define SC8581_VBUS_OVP_4TO1    0x26    /* sc8585 4:1: 22.2V VBUS_OVP (0x09<<2=0x24) | 5.0V OUT_OVP (0x02) */
+#define SC8581_REG_BUS_OCP      0x06    /* sc8585 (chip_id=4) bit7=DIS, [4:0]=(mA-2100)/150 (sc8581.ko 0x2808) */
+#define SC8581_BUS_OCP_2TO1     0x16    /* sc8585 2:1: 5400 mA (old 0x0c was only 3900 mA!) */
+#define SC8581_BUS_OCP_4TO1     0x12    /* sc8585 4:1: 4800 mA for 3.8-4.0A 20V PPS */
 #define SC8581_REG_CTRL         0x0b    /* bit 3: OVPGATE, bit 4: WPCGATE, bit 5: ACDRV_MANUAL, bit 7: CHG_EN */
 #define SC8581_REG_MODE         0x0e    /* bit 7: WD, bit 3: REG_RST (self-clearing), [2:0]: 0=4:1 1=2:1 2=1:1 */
 #define SC8581_REG_OVPGATE_STS  0x0f    /* bit 7: actual OVPGATE status */
@@ -886,8 +889,10 @@ hakios_bq_live(int *vbat_mv, int *ibat_ma, int *temp_c)
 	return true;
 }
 
-bool
-hakios_cp_prep_2to1(void)
+static bool sc8585_cp_4to1;
+
+static bool
+hakios_cp_prep_mode(bool mode_4to1)
 {
 	struct i2c_gpio bus = { .sda = BQ27Z561_SDA, .scl = BQ27Z561_SCL };
 	uint8_t r01 = 0, r03 = 0, r05 = 0, r06 = 0, r0b = 0, r0e = 0, r0f = 0, r11 = 0, r15 = 0;
@@ -911,13 +916,18 @@ hakios_cp_prep_2to1(void)
 	say("vbat: sc8585@6e pre-cp ext 6c=%#x 6d=%#x 70=%#x 7c=%#x r15=%#x r16=%#x\n",
 	    r6c, r6d, r70, r7c, adc_buf[0], adc_buf[1]);
 
-	/* Configure verified 2:1 protection thresholds + ADC_EN, keeping CHG_EN=0 */
+	uint8_t exp_mode = mode_4to1 ? 0x00 : 0x01;
+	uint8_t exp_r03 = mode_4to1 ? SC8581_VUSB_OVP_22V : SC8581_VUSB_OVP_14V;
+	uint8_t exp_r05 = mode_4to1 ? SC8581_VBUS_OVP_4TO1 : SC8581_VBUS_OVP_2TO1;
+	uint8_t exp_r06 = mode_4to1 ? SC8581_BUS_OCP_4TO1 : SC8581_BUS_OCP_2TO1;
+
+	/* Configure verified sc8585 protection thresholds + ADC_EN, keeping CHG_EN=0 */
 	w = a94000_update_bits(SC8585_ADDR, SC8581_REG_MODE, 0x80, 0x00) &&         /* WD off */
-	    a94000_update_bits(SC8585_ADDR, SC8581_REG_MODE, 0x07, 0x01) &&         /* 2:1 fwd mode */
+	    a94000_update_bits(SC8585_ADDR, SC8581_REG_MODE, 0x07, exp_mode) &&     /* 0=4:1, 1=2:1 */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_BAT_OVP, 0x9f, 0x08) &&      /* BAT_OVP en, 4650 mV */
-	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VUSB_OVP, 0x8f, SC8581_VUSB_OVP_14V) && /* 14.0V */
-	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VBUS_OVP, 0x3f, SC8581_VBUS_OVP_2TO1) && /* 11.9V/5.0V */
-	    a94000_update_bits(SC8585_ADDR, SC8581_REG_BUS_OCP, 0x9f, SC8581_BUS_OCP_2TO1) && /* BUS_OCP en, 5.5A */
+	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VUSB_OVP, 0x8f, exp_r03) &&  /* 22V (4:1) / 14V (2:1) */
+	    a94000_update_bits(SC8585_ADDR, SC8581_REG_VBUS_OVP, 0x3f, exp_r05) &&  /* 22.2V (4:1) / 11.9V (2:1) */
+	    a94000_update_bits(SC8585_ADDR, SC8581_REG_BUS_OCP, 0x9f, exp_r06) &&   /* 4.8A (4:1) / 5.4A (2:1) */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_CTRL, 0x38, 0x38) &&         /* gates on, CHG_EN unchanged (0) */
 	    a94000_update_bits(SC8585_ADDR, SC8581_REG_ADC_CTRL, 0x80, 0x80);       /* ADC_EN=1 */
 	delay_for_interval(20, NSEC_PER_MSEC);
@@ -936,16 +946,31 @@ hakios_cp_prep_2to1(void)
 
 	bool ok = w &&
 	    ((r01 & 0x9f) == 0x08) &&
-	    ((r03 & 0x8f) == SC8581_VUSB_OVP_14V) &&
-	    ((r05 & 0x3f) == SC8581_VBUS_OVP_2TO1) &&
-	    ((r06 & 0x9f) == SC8581_BUS_OCP_2TO1) &&
+	    ((r03 & 0x8f) == exp_r03) &&
+	    ((r05 & 0x3f) == exp_r05) &&
+	    ((r06 & 0x9f) == exp_r06) &&
 	    ((r0b & 0xb8) == 0x38) &&
-	    ((r0e & 0x87) == 0x01) &&
+	    ((r0e & 0x87) == exp_mode) &&
 	    ((r0f & 0x80) != 0) &&
 	    ((r15 & 0x80) != 0);
-	say("vbat: sc8585@6e prep_2to1=%d r01=%#x r03=%#x r05=%#x r06=%#x r0b=%#x r0e=%#x r0f=%#x r11=%#x r15=%#x\n",
-	    ok, r01, r03, r05, r06, r0b, r0e, r0f, r11, r15);
+	if (ok) {
+		sc8585_cp_4to1 = mode_4to1;
+	}
+	say("vbat: sc8585@6e prep_%s=%d r01=%#x r03=%#x r05=%#x r06=%#x r0b=%#x r0e=%#x r0f=%#x r11=%#x r15=%#x\n",
+	    mode_4to1 ? "4to1" : "2to1", ok, r01, r03, r05, r06, r0b, r0e, r0f, r11, r15);
 	return ok;
+}
+
+bool
+hakios_cp_prep_2to1(void)
+{
+	return hakios_cp_prep_mode(false);
+}
+
+bool
+hakios_cp_prep_4to1(void)
+{
+	return hakios_cp_prep_mode(true);
 }
 
 bool
@@ -966,8 +991,12 @@ hakios_cp_enable(bool on)
 		(void)i2c_read_regs_bus(&bus, "sc8585@6e", SC8585_ADDR, SC8581_REG_MODE, &r0e, 1);
 		(void)i2c_read_regs_bus(&bus, "sc8585@6e", SC8585_ADDR, SC8581_REG_OVPGATE_STS, &r0f, 1);
 		lck_mtx_unlock(&a94000_lock);
-		if ((r0e & 0x07) != 0x01 || (r03 & 0x8f) != SC8581_VUSB_OVP_14V ||
-		    (r05 & 0x3f) != SC8581_VBUS_OVP_2TO1 || (r06 & 0x9f) != SC8581_BUS_OCP_2TO1 || (r0f & 0x80) == 0) {
+		uint8_t exp_mode = sc8585_cp_4to1 ? 0x00 : 0x01;
+		uint8_t exp_r03 = sc8585_cp_4to1 ? SC8581_VUSB_OVP_22V : SC8581_VUSB_OVP_14V;
+		uint8_t exp_r05 = sc8585_cp_4to1 ? SC8581_VBUS_OVP_4TO1 : SC8581_VBUS_OVP_2TO1;
+		uint8_t exp_r06 = sc8585_cp_4to1 ? SC8581_BUS_OCP_4TO1 : SC8581_BUS_OCP_2TO1;
+		if ((r0e & 0x07) != exp_mode || (r03 & 0x8f) != exp_r03 ||
+		    (r05 & 0x3f) != exp_r05 || (r06 & 0x9f) != exp_r06 || (r0f & 0x80) == 0) {
 			say("vbat: sc8585@6e REFUSE CHG_EN=1 (r03=%#x r05=%#x r06=%#x r0e=%#x r0f=%#x)\n",
 			    r03, r05, r06, r0e, r0f);
 			return false;

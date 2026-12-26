@@ -115,3 +115,73 @@
 - [ ] 复测 AppStore「应用」页（`groupings/` 排除强改后）与离开 `PDCN` >30 s 自动断链
 - [ ] 低电量（40–60%）下实测 `MDY-10-EX` 的 `QC 12V` 探测日志，以及无线充电板 `nu1671` `wc=` 清中断日志
 - [ ] 补测通话时灵动岛最小化/点击返回行为，以及相机录像与回放日志
+
+### 2026-12-26 进展（`reard v4` + Wi-Fi 崩溃回滚）
+- [x] 定位 `new22`/`new23` Wi-Fi 彻底失联根因：清除 5 GHz (`0x143c`) `WMI_CHAN_INFO_PASSIVE` 触发 `BHI 0x1325d2f / 0x25c` 崩溃并锁死 `state=6 err=-4`
+- [x] 回滚 `PeachWmi.c` / `apple80211.c` / `pk.c` 为纯被动扫描（保留 128 BSS、220 ms 驻留、RX 看门狗与实时 `peer_rssi`）
+- [x] 完成 `reard v4`（全玻璃虚化音乐封面、220 ms 轻柔切页动画、中英文自适应、日/夜双主题+夜间深色保护、正屏亮屏极简 AOD + 双击解锁 8 s 交互、空闲 3 分钟自动熄屏、充电/续航预计时间）
+- [ ] 待 `new24` 真机验证 `PDCN` 稳定性与 `reard v4` 全部交互体验（本轮仅更新 `boot_b-avb.img`，无需重刷 `system27.apfs`）
+- [ ] 后续稳态评估：`peach_wmi_init_dual`（5 GHz pdev 0）、纯 WPA3 (SAE) 分支、`4:1` PPS 低电量高功率测试
+
+### 2026-12-26 进展（Wi-Fi 实测恢复 + `reard v5`）
+- [x] Wi-Fi 纯被动扫描回滚后，真机实测确认可正常连接
+- [x] `reard v5`：全页底色铺满整屏、音乐页去缩略图放大歌词/控件、60 fps 跟手滑动、`hw.sensors.lux` 自动亮度（去滑动调亮）、30 s 原地 AOD、番茄钟尝试同步系统时钟（`MTTimerManager` + 回落）
+- [ ] 待 `new25` 真机验证 `reard v5` 跟手帧率、环境光亮度、30 s 原地 AOD 与番茄钟同步系统时钟结果
+
+### 2026-12-26 进展（`reard v5` 真机通过 + `reard v6`）
+- [x] `reard v5` 真机验证：背屏 AOD 生效、充电功率页满意、番茄钟成功同步至系统时钟倒计时
+- [x] `reard v6`：SU7 天际屏大歌词 + 5 Hz 实时滚词/进度、纯中文化并移除冗余英文、统一右上角胶囊、摄像头外缘充电进度环、番茄钟/倒计时增加「结束删除」、双击唤醒、时钟长按上下翻表盘、120 Hz 融合跟手旋转
+- [ ] 待 `new26` 真机验证 `reard v6`（仅更新 `boot_b-avb.img`，无需重刷 `system27.apfs`）
+
+### 2026-12-26 进展（`reard v6` 删倒计时通过 + `reard v7`）
+- [x] `reard v6` 真机验证：番茄钟可删除且同步删除系统时钟倒计时
+- [x] `reard v7`：内缩圆角安全区、复刻双态音乐页（`[词]` 切换 + 逐字点亮长音放大发光 + 柔焦下一句）、取消跳动音符与镜头环、时钟编辑态右侧 3 竖点、三指下滑截图、预旋转两次 `memcpy()` 真 120 Hz 滑动
+- [ ] 待 `new27` 真机验证 `reard v7`（仅更新 `boot_b-avb.img`，无需重刷 `system27.apfs`）
+
+### 2026-12-26 进展（合并上游 `2e5d45c` + `reard v8`）
+- [x] `reard v7` 真机验证：时钟编辑态正常、充电环已删除、截图闪光生效
+- [x] 合并上游 `2e5d45c`（`init/init.c` 忽略 `lowdma=`/`ufs_shared_pa=` 防 SpringBoard 重启）与 `CHANGELOG.md`
+- [x] `reard v8`：去掉时钟编辑提示、纯净音乐页（仅全屏虚化底 + 逐字歌词 + 三矢量控件，无封面/词按钮/底杠）、通电最高优先级切充电页、补齐 `reard` Photos TCC/assets 权限并改用 FileURL 导入相册
+- [ ] 待 `new28` 真机验证 `reard v8` 截图入相册与通电自动切页
+
+### 2026-12-26 进展（`reard v8` 截图入相册通过 + `reard v9`）
+- [x] `reard v8` 真机验证：三指下滑截图成功进系统相册、插电自动切充电页生效
+- [x] `reard v9`：弱虚化（-1/3）+ 平滑卡拉 OK + 清晰多行 AOD + 网易云键名日志、修音乐页点击跳表盘 bug、内核 `battery_soc` 优先同步、全页去底杠、性能页去「电池健康」+ 底部 35 pt + CV/平滑预计时长、仅保留第 1 个极简表盘、插电 10 s 回活跃任务、预渲染缓存 + 合并 `MOVE` + 双 `pwrite` 滑动、双摄拟真截图（方案 A）、跟随正屏亮度与真实 `tcs3760` 测光防刺眼唤醒
+- [ ] 待 `new29` 真机验证 `reard v9`（仅更新 `boot_b-avb.img`，`ad3030bb...`，无需重刷 `system27.apfs`）
+
+### 2026-12-26 进展（降温治理 + `reard v10` + AirPods 手柄 `acl-in` 诊断）
+- [x] `drivers/board/thermal.c`：守卫阈值 `{820,740,1000} -> {760,680,960}`，`TH_GUARD_PARK_S` `20 -> 45 s`
+- [x] `drivers/board/scmi_perf.c`：超大核 `3.8 -> 3.0 GHz` / 空闲下限 `1.98 -> 1.0 GHz`，大核 `3.03 -> 2.6 GHz`
+- [x] `reard v10`：自适应 `1 Hz / ~6 Hz` 定时、AOD 按句刷新、无歌词静态、`telemetry_now` `850 ms` 缓存、跳过卡拉 OK 行内 `pan_curr_rot` 拷贝
+- [x] `drivers/board/bt_host.c`：增加限频动态 CID 短 `ACL-in` 诊断日志（最多 48 条），排查 AirPods Pro 2 手柄按压报文
+- [ ] 待 `new30` 真机验证发热改善、`v9`/`v10` 全部背屏功能及 AirPods Pro 2 手柄报文（仅更新 `boot_b-avb.img`，`ed394090...`，无需重刷 `system27.apfs`）
+
+### 2026-12-26 进展（`new30` 实测确认 + `reard v11` + `scmi_perf` 4.6 GHz 修复 + 无过滤 ACL 诊断）
+- [x] `new30` 真机验证：插电 10 s 退出正常、预渲染滑动实测 `46–81.5 FPS`、`tcs3760` 测光生效（`246 lux`）、稳态听歌温度显著下降
+- [x] `reard v11`：MediaRemote 实时通知 + 网易云 `Title` 自动换行双行歌词、Rec.709 封面真实亮度自适应文字色、全页去右上角胶囊、去音乐页操作 Toast、`33 ms` 平滑亮度渐变、放宽双击唤醒 + 双击空白进 AOD
+- [x] `drivers/board/scmi_perf.c`：修复 `fc==true` 绕过 `SCMI_PRIME_LIMIT_KHZ` 导致的 `4.6 GHz -> 97.3°C` 尖峰
+- [x] `drivers/board/bt_host.c`：放宽至无过滤前 120 条入站 ACL 诊断以捕获 AirPods Pro 2 手柄按压报文
+- [ ] 待 `new31` 真机验证上述各项并分析 `bt: acl-in` 报文（仅更新 `boot_b-avb.img`，`981478f0...`，无需重刷 `system27.apfs`）
+
+### 2026-12-26 进展（合并上游 `21d87d7` + `reard v12` 解卡死 + 深浅色同步 + 灵动岛/状态栏上移）
+- [x] 合并上游 `melvincarroz/ios-hyper` `2e5d45c..21d87d7`（`PeachHtt` `RX_ADDBA`/`RX_DELBA`、相机 `TU_CACHED_MAP=1`/`kCFNull`、`siri_look=1`）
+- [x] `reard v12`：移除导致 `v11` 死锁的 `MRMediaRemoteRegisterForNowPlayingNotifications`、改用非重入 `300 ms` 异步轮询；读取 SpringBoard 实时 `traitCollection` 写入的 `com.ioshyper.rear.style`（默认深色）；亮度 EMA + 迟滞防横跳；空闲隐藏 `music` 页
+- [x] `sb_island.m` / `inject_statusbar.c`：灵动岛与状态栏默认上移 `-4.5 pt`（`pill_y=6.0`），居中对齐前摄
+- [ ] 待 `new32` 真机验证 `reard v12`、夜间深色、亮度稳定性、空闲隐藏音乐页、灵动岛/状态栏位置及 AirPods `bt: acl-in`（仅更新 `boot_b-avb.img`，`dd6b356f...`）
+
+### 2026-12-26 进展（`new32` 定位 `SIGSEGV` + `reard v13` 扫光/保活 + 灵动岛 `-3.0 pt`）
+- [x] `new32` 实测确认：`sb-trait` 深色模式同步生效、状态栏偏移生效、`thermal`/`scmi_perf` 稳态 `50.8–65.1°C`；定位 `reard v12` 切音乐页 `SIGSEGV`（`g_bg_cache_px` 未转 `uint8_t *`，共崩溃 15 次）
+- [x] `reard v13`：修复崩溃；借鉴 [killerprojecte/REAREye](https://github.com/killerprojecte/REAREye)（`WordLyricRenderer.kt` 整行羽化渐变扫光思想）重做 CoreGraphics `CGGradient` 羽化扫光（兼容 LRC 与网易云 `Title` 模式）；音乐播放时充电改为顶部紧凑提示条不再抢占头版；`prev`/`next` 增加 8 s 保活防回跳时钟；AOD 双击增加 650 ms 冷却
+- [x] `sb_island.m` / `inject_statusbar.c`：灵动岛与状态栏下调 `1.5 pt` 至 `-3.0 pt`（`pill_y=7.5`）
+- [ ] 待 `new33` 真机验证稳定性、多行歌词与羽化扫光、充电不抢音乐、切歌不回时钟、灵动岛/状态栏 `-3.0 pt` 及 AirPods `bt: acl-in`（仅更新 `boot_b-avb.img`，`1fe989c1...`）
+
+### 2026-12-26 进展（`reard v14` 合入 `REAREye` 6 项机制，待 `new33` 一次性测试）
+- [x] 在 `v13` 全部修复基础上进一步借鉴 [killerprojecte/REAREye](https://github.com/killerprojecte/REAREye)：`PanelColorSampler` 分区亮度采样（类型安全 `bg_zone_lum`）、`MusicControlMetadata` `ContentItemIdentifier` 同曲判定、`LyricParser` 重复时间戳纠偏与前奏显示歌手、`LyricTimeline` 二分/三行滑窗/边界唤醒、`lyricOffsetMs` 可调文件、`AodLyricFrames` 换句突发调度
+- [ ] 待饭后一次性刷入 `new33` 实测全部项目（仅更新 `boot_b-avb.img`，`5cff51ee...`，无需重刷 `system27.apfs`）
+
+### 2026-12-26 进展（`new33` 验证 0 崩溃 + `reard v15` + 灵动岛 `-2.0 pt` + `bt_host` 尾环）
+- [x] `new33`（`18.5 min`）真机确认：`reard v14` 全程 **0 崩溃**、滑动 `49.4–90.6 FPS`、CPU `~2.5%` 单核、黑白切换正常、上下撞色封面分区亮度取色实测生效、温控 `59.4–75.7°C`、电量与 HyperOS FG 吻合
+- [x] `reard v15`：同曲判定改回 `artist\talbum` 优先防网易云切句清空上一句；2× 巨幅多行歌词（`80–88 pt Bold`）；流畅 AOD 扫光（`90 ms / ~11 Hz`，跳过 2.33 MB 拷贝）；开机/空闲插电弹 `10 s` 充电页、播放中插电仅弹顶部胶囊；番茄钟与倒计时改为**左右分栏大触控布局**（`点击开始`、去提醒 Toast、大号 `结束于 HH:MM`、分色 `暂停/继续` 与 `结束删除`）
+- [x] `sb_island.m` / `inject_statusbar.c`：下移至 `-2.0 pt`（`pill_y=8.5`）
+- [x] `drivers/board/bt_host.c`：新增 40 条短入站 ACL 滚动尾环并在断连时导出，防长时日志覆盖 AirPods Pro 2 按键报文
+- [ ] 待 `new34` 真机验证以上各项及抓取 `bt: acl-tail`（`boot_b-avb.img`，`13ebdba1...`，无需重刷 `system27.apfs`）

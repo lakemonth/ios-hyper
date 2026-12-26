@@ -959,6 +959,9 @@ static int scan_channel(PeachWmi *w, unsigned frequency, unsigned band)
     }
     if (!found || (band == 2 && (flags & 4))) return 0;
     if (w->channel_count == PEACH_WMI_SCAN_CHANNELS) return bad(w);
+    if (band == 2 && w->channel_count > 0 && w->channels[w->channel_count - 1].frequency < 3000) {
+        report(w, "WMI 5GHz first ch/flags", frequency, flags);
+    }
     w->channels[w->channel_count++] = (PeachWmiScanChannel){frequency, flags, power, antenna};
     return 0;
 }
@@ -982,7 +985,8 @@ static int configure_scan_channels(PeachWmi *w)
         const PeachWmiScanChannel *c = &w->channels[i];
         tlv(p, TAG_CHANNEL, 24); p32(p + 4, c->frequency); p32(p + 8, c->frequency);
         unsigned mode = c->frequency < 2500 ? ((c->flags & 4) ? 2 : 1) : 0;
-        p32(p + 16, mode | 1u << 7 | ((c->flags & 2) ? 1u << 10 : 0));
+        /* Always keep WMI_CHAN_INFO_PASSIVE: clearing it on 5 GHz (0x143c) crashes firmware (BHI 0x1325d2f / 0x25c). */
+        p32(p + 16, mode | (1u << 7) | ((c->flags & 2) ? 1u << 10 : 0));
         p32(p + 20, c->power << 8 | c->power << 16);
         p32(p + 24, c->antenna | c->power << 8); /* 20MHz width enum=0 */
     }
@@ -1047,13 +1051,15 @@ int peach_wmi_passive_scan(PeachWmi *w)
     w->scan_id = 0xa000 | (sequence ? sequence : 1); w->scan_requestor = 0xa001;
     p32(p + 4, w->scan_id); p32(p + 8, w->scan_requestor);
     p32(p + 16, 1); p32(p + 20, 0x7b); /* low priority, channel/start/completion/failures */
-    /* Passive dwell in ms. A beacon comes every 102.4 ms: 120 has room for one, and a network whose one is lost is not heard.
-     * (HakiOS) the first scan, which the join after the start is chosen from, stays for two. */
-    unsigned dwell = w->scan_id == 0xa001 ? 220 : 120;
-    p32(p + 24, dwell); p32(p + 28, dwell);
-    p32(p + 48, 25); p32(p + 52, 15000);
-    p32(p + 60, 0x21 | (w->scan_id == 0xa001 ? 0x10 : 0));
-    /* PASSIVE + FILTER_PROBE_REQ; request channel counters on the first scan. */
+    /* Passive dwell in ms. A beacon comes every 102.4 ms: 220 has room for two, so that one lost does not hide a network
+     * (120 had room for one, issue #32). 35 channels are under 8 s, of the 20 the firmware is given below. */
+    const unsigned dwell_passive = 220;
+    p32(p + 24, dwell_passive); /* dwell_time_active */
+    p32(p + 28, dwell_passive); /* dwell_time_passive */
+    p32(p + 48, 25); p32(p + 52, 20000); /* idle_time, max_scan_time */
+    /* Pure passive scan: PASSIVE + FILTER_PROBE_REQ; request channel counters on the first scan. */
+    p32(p + 60, 0x21u | (w->scan_id == 0xa001 ? 0x10u : 0u));
+    p32(p + 64, 0); /* burst_duration = 0 */
     p32(p + 68, w->channel_count);
     p32(p + 72, 1); /* broadcast BSSID, as in ath12k_wmi_start_scan_init */
     p += 172; tlv(p, TAG_U32, w->channel_count * 4); p += 4;

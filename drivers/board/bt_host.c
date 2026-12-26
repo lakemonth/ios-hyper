@@ -179,6 +179,8 @@ pipe_connected(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, __unus
 }
 static void pipe_pre_disconnect(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, __unused kern_channel_t c) { }
 
+static void acl_tail_dump(void);
+
 static void
 pipe_disconnected(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, __unused kern_channel_t c)
 {
@@ -186,6 +188,7 @@ pipe_disconnected(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, __u
 	channel_open = false;
 	lck_mtx_unlock(&bt_host_lock);
 	say("bt: the channel closed\n");
+	acl_tail_dump();
 }
 
 static errno_t
@@ -753,6 +756,46 @@ check_out(const uint8_t *p, unsigned n)
 	}
 }
 
+/* Rolling tail ring of last 40 short incoming ACL packets so long runs never lose stem-click captures to log wrap! */
+#define ACL_TAIL_N 40
+struct acl_tail_entry {
+	uint32_t seq;
+	uint16_t len, cid;
+	uint8_t pb, nshow, data[24];
+};
+static struct acl_tail_entry acl_tail_ring[ACL_TAIL_N];
+static unsigned acl_tail_idx, acl_tail_cnt;
+
+static void
+acl_tail_dump(void)
+{
+	struct acl_tail_entry snap[ACL_TAIL_N];
+	unsigned cnt, idx, aout, ain;
+
+	lck_mtx_lock(&bt_host_lock);
+	cnt = acl_tail_cnt;
+	idx = acl_tail_idx;
+	aout = check_acl_out;
+	ain = check_acl_in;
+	memcpy(snap, acl_tail_ring, sizeof(snap));
+	lck_mtx_unlock(&bt_host_lock);
+	say("bt: acl-tail dump: ACL out %u in %u (saved %u short)\n", aout, ain, cnt);
+	if (cnt == 0) { return; }
+	unsigned start = (cnt < ACL_TAIL_N) ? 0 : idx;
+	for (unsigned i = 0; i < cnt; i++) {
+		const struct acl_tail_entry *e = &snap[(start + i) % ACL_TAIL_N];
+		static const char hex[] = "0123456789abcdef";
+		char buf[3 * 24 + 1];
+		for (unsigned k = 0; k < e->nshow; k++) {
+			buf[3 * k] = hex[e->data[k] >> 4];
+			buf[3 * k + 1] = hex[e->data[k] & 15];
+			buf[3 * k + 2] = ' ';
+		}
+		buf[e->nshow ? 3 * e->nshow - 1 : 0] = '\0';
+		say("bt: acl-tail #%u pb=%u len=%u cid=0x%04x: %s\n", e->seq, e->pb, e->len, e->cid, buf);
+	}
+}
+
 static void
 check_in(const uint8_t *p, unsigned n)
 {
@@ -760,7 +803,40 @@ check_in(const uint8_t *p, unsigned n)
 	uint8_t status = 0;
 
 	if (n >= 1 && p[0] == BT_H4_ACL) {
+		static unsigned check_acl_said;
 		check_acl_in++;
+		if (n >= 5) {
+			unsigned pb = (p[2] >> 4) & 3u;
+			uint16_t cid = (n >= 9) ? (uint16_t)(p[7] | (p[8] << 8)) : 0;
+			unsigned show = n - 5;
+			if (show > 24) { show = 24; }
+			if (n <= 96) {
+				struct acl_tail_entry *e;
+				lck_mtx_lock(&bt_host_lock);
+				e = &acl_tail_ring[acl_tail_idx];
+				e->seq = check_acl_in;
+				e->len = (uint16_t)(n - 5);
+				e->cid = cid;
+				e->pb = (uint8_t)pb;
+				e->nshow = (uint8_t)show;
+				memcpy(e->data, p + 5, show);
+				acl_tail_idx = (acl_tail_idx + 1) % ACL_TAIL_N;
+				if (acl_tail_cnt < ACL_TAIL_N) { acl_tail_cnt++; }
+				lck_mtx_unlock(&bt_host_lock);
+			}
+			if (check_acl_said < 24) {
+				static const char hex[] = "0123456789abcdef";
+				char buf[3 * 24 + 1];
+				for (unsigned k = 0; k < show; k++) {
+					buf[3 * k] = hex[p[5 + k] >> 4];
+					buf[3 * k + 1] = hex[p[5 + k] & 15];
+					buf[3 * k + 2] = ' ';
+				}
+				buf[show ? 3 * show - 1 : 0] = '\0';
+				check_acl_said++;
+				say("bt: acl-in #%u pb=%u len=%u cid=0x%04x: %s\n", check_acl_in, pb, n - 5, cid, buf);
+			}
+		}
 		return;
 	}
 	if (n < 4 || p[0] != BT_H4_EVENT) {
@@ -1241,10 +1317,12 @@ board_bt_start(const struct board_bt_controller *given)
 	}
 	PE_parse_boot_argn("bt_quirks", &quirks, sizeof(quirks));
 	{
-		uint32_t awdl = 0;
+		uint32_t adv_fix = 1, awdl = 0;
 
-		if (PE_parse_boot_argn("awdl", &awdl, sizeof(awdl)) && awdl != 0) {
-			quirks |= BT_Q_ADV_ADDR | BT_Q_LE_SCAN;  /* (AirDrop's announcements, and hearing other devices: board/bt_hci.h) */
+		(void)PE_parse_boot_argn("bt_adv_fix", &adv_fix, sizeof(adv_fix));
+		/* Enable 0x2035 set-addr deferral and 0xfe29->0x2042 LE scan by default (needed for iPad setup/Quick Start & BLE); bt_adv_fix=0 turns off */
+		if (adv_fix != 0 || (PE_parse_boot_argn("awdl", &awdl, sizeof(awdl)) && awdl != 0)) {
+			quirks |= BT_Q_ADV_ADDR | BT_Q_LE_SCAN;
 		}
 	}
 	bt_adv_addr_reset(&adv_addr);

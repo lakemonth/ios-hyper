@@ -285,10 +285,14 @@ rear_panel_off(void)
 }
 
 static void
-rear_panel_on(void)
+rear_panel_on(int initial_bright)
 {
 	if (rear_dcs(0x11, "sleep out")) {
 		sleep_ms(120);
+		if (initial_bright >= 0) {
+			bool ok = rear_long_dcs(0x51, (uint8_t)(initial_bright >> 8), (uint8_t)initial_bright);
+			say("rear: brightness %d %s (pre-on)\n", initial_bright, ok ? "sent" : "NOT acknowledged");
+		}
 		rear_dcs(0x29, "display on");
 		sleep_ms(20);
 	}
@@ -348,8 +352,8 @@ rear_thread(void *arg, wait_result_t wr_)
 		want_bright = want_bright < 0 ? 0 : want_bright > 4095 ? 4095 : want_bright;
 		if (want_power != power) {
 			if (want_power) {
-				rear_panel_on();
-				brightness = -1;        /* (sent again after waking) */
+				rear_panel_on(want_bright);
+				brightness = want_bright;
 			} else {
 				rear_panel_off();
 			}
@@ -447,8 +451,7 @@ rear_start(void *arg, wait_result_t wr_)
 
 	if (PE_parse_boot_argn("rear_test", &test, sizeof(test)) && test != 0) {
 		rear_test_picture();
-		rear_panel_on();
-		say("rear: test: brightness 0x0300 %s\n", rear_long_dcs(0x51, 0x03, 0x00) ? "sent" : "NOT acknowledged");
+		rear_panel_on(0x0300);
 		rear_power_wanted = 1;
 	} else {
 		rear_panel_off();       /* the bootloader's logo off at every boot; reard turns the panel on with its first picture */

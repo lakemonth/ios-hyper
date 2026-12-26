@@ -192,7 +192,6 @@ cp "$OBJ"/*.dylib "$T/lib/"
 [ -d "$OBJ/arm64-apps" ] && cp "$OBJ"/arm64-apps/*.dylib "$T/lib/"
 # (11-28) ldid for the installer (external/procursus/build.sh; installerd signs an IPA's Mach-Os: dyld refuses unsigned frameworks)
 [ -f "$OBJ/arm64-bin/ldid" ] && mkdir -p "$T/bin" && cp "$OBJ/arm64-bin/ldid" "$T/bin/ldid" && chmod 755 "$T/bin/ldid"
-[ -f "$OBJ/rw-edgebackctl" ] && mkdir -p "$T/bin" && cp "$OBJ/rw-edgebackctl" "$T/bin/rw-edgebackctl" && chmod 755 "$T/bin/rw-edgebackctl"
 # (the test tweak's filter beside it: a scenario copies both into /var/jb/usr/lib/TweakInject, components/tweaks/tweak_test.c)
 cp "$RN/../components/tweaks/tweak_test.plist" "$T/lib/hakios-tweaktest.plist"
 cp "$US/rc.launchd" "$T/etc/rc"
@@ -244,14 +243,13 @@ cat > "$T/etc/inject.conf" <<'CONF'
 /hakios/lib/libhakios-installer.dylib SpringBoard
 /hakios/lib/libhakios-homescreen.dylib SpringBoard
 /hakios/lib/libhakios-tweakprefs.dylib Preferences
+/hakios/lib/libhakios-sirilook.dylib SpringBoard Preferences Siri SystemVoiceAssistant
+/hakios/lib/libhakios-sirilook-settings.dylib Preferences
 /hakios/lib/libhakios-passcode.dylib SpringBoard Preferences
 /hakios/lib/libhakios-faceid.dylib SpringBoard Preferences
 /hakios/lib/libhakios-iconagent.dylib iconservicesagent Preferences
 /hakios/lib/libhakios-statusbar.dylib @apps
 /hakios/lib/libhakios-tweaks.dylib Sileo @apps /var/jb/Applications/ /jb-rw/procursus/Applications/
-/hakios/lib/libhakios-edgeback.dylib SpringBoard
-/hakios/lib/libhakios-sbstyle.dylib SpringBoard
-/hakios/lib/libhakios-edgeback-app.dylib Preferences @apps /var/jb/Applications/ /jb-rw/procursus/Applications/ /var/containers/Bundle/Application/
 /hakios/lib/libhakios-app.dylib Sileo
 /hakios/lib/libhakios-sms.dylib imagent MessagesBlastDoorService UnknownSendersBlastDoorService MobileSMS
 /hakios/lib/libhakios-bt.dylib bluetoothd audiomxd
@@ -331,7 +329,6 @@ fi
 # (ios-hyper) Turnip, the GPU's Vulkan driver (components/metal/tools: the Mesa build), when it has been built
 [ -f "$OBJ/libvulkan_freedreno.dylib" ] && cp "$OBJ/libvulkan_freedreno.dylib" "$T/lib/libvulkan_freedreno.dylib"
 python3 "$RN/../components/opengl/fat-arm64.py" "$T/lib/libvulkan_freedreno.dylib"
-[ -f "$T/lib/libhakios-edgeback-app.dylib" ] && python3 "$RN/../components/opengl/fat-arm64.py" "$T/lib/libhakios-edgeback-app.dylib"
 # (2026-12-22) Fast zip.Store / extract-dir unfairplay & ipatool overrides in /hakios/bin (preferred by installerd without reflashing DSU)
 [ -f "$OBJ/system-extra/usr/local/bin/unfairplay" ] && install -m 0755 "$OBJ/system-extra/usr/local/bin/unfairplay" "$T/bin/unfairplay"
 # ipatool only when asked (BUNDLE_IPATOOL=1): it is 45 MB, the system image has it (/usr/local/bin), and with it here the kernel and
@@ -420,6 +417,7 @@ echo "  job com.ioshyper.faceunlockd"
 # bluetoothd is kept alive as Apple's job says (mkjobs.py takes it out): it ends with status 0 where there is no Bluetooth,
 # so that nothing is started over and over without the controller. com.ioshyper.btkick starts it once the controller is up.
 [ -f "$J/com.apple.BlueTool.plist" ] || cp "$IOS/rootfs/System/Library/LaunchDaemons/com.apple.BlueTool.plist" "$J/"
+[ -f "$J/com.apple.BTServer.avrcp.plist" ] || cp "$IOS/rootfs/System/Library/LaunchDaemons/com.apple.BTServer.avrcp.plist" "$J/"
 cp "$RN/../components/bluetooth/com.ioshyper.btkick.plist" "$J/com.ioshyper.btkick.plist"
 # (the native Metal probe, off without the boot arg metal8=: EXTRA_BIN=.../hakios-metal-gen8 puts its program in)
 [ -n "${EXTRA_BIN:-}" ] && cp "$RN/../components/metal/plugin/com.ioshyper.metal8.plist" "$J/com.ioshyper.metal8.plist"
@@ -695,12 +693,14 @@ echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences"
 # Settings > General > iPhone Storage: disabled locally (2026-12-22) because spaceattributiond's full
 # fts_open walk of 120k+ nodes in /private/var starves ramfs's global rm_lock and causes 10s+ I/O stalls.
 # echo "/hakios/lib/libhakios-storage.dylib spaceattributiond" >> $T/etc/inject.conf
-# cameracaptured, iOS 27's camera daemon: the flashlight's server given the kernel's flashlight (src:
-# components/camera/src/inject_capture.c). It does nothing where the kernel has none (boot-arg torch=3).
-echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 # (2026-12-01) software H.264/HEVC for VideoToolbox (FFmpeg, components/video/src/videodec.c) where video is decoded
 # (2026-12-21) + replayd: the H.264 encoder screen recordings are written with (vtparavirt.c, openh264)
-echo "/hakios/lib/libhakios-videodec.dylib mediaplaybackd videocodecd mediaparserd com.apple.WebKit.GPU com.apple.WebKit.WebContent Photos assetsd photoanalysisd mediaanalysisd replayd" >> $T/etc/inject.conf
+# (2026-12-26) + cameracaptured: Camera's videos, by the same encoder
+echo "/hakios/lib/libhakios-videodec.dylib mediaplaybackd videocodecd mediaparserd com.apple.WebKit.GPU com.apple.WebKit.WebContent Photos assetsd photoanalysisd mediaanalysisd replayd cameracaptured" >> $T/etc/inject.conf
+# cameracaptured, iOS 27's camera daemon: the flashlight's server given the kernel's flashlight (src:
+# components/camera/src/inject_capture.c). It does nothing where the kernel has none (boot-arg torch=3).
+# After videodec: this one registers an encoder, and VideoToolbox then asks once, for good, whether videodec's bridge is there.
+echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 # Camera.app: its preview's picture given a size where AVFoundation leaves it none (components/camera/src/inject_camera_app.c)
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
 # (2026-12-01) our pages under the App Store's own tab bar (components/store/storepages.m)
@@ -887,9 +887,6 @@ exec /hakios/bin/hakios-usbmuxd
 USBEOF
 chmod 755 "$T/bin/usb-autostart.sh"
 { echo "/var/jb/bin/sh /hakios/bin/usb-autostart.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
-if [ -x "$T/bin/dropbear" ] && [ -f "$T/etc/ssh/dropbear_ed25519_host_key" ]; then
-	{ echo "/hakios/bin/dropbear -F -E -s -p 22 -r /hakios/etc/ssh/dropbear_ed25519_host_key -D /hakios/etc/ssh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
-fi
 # (AirDrop, 2026-12-18) wifip2pd, the daemon of AirDrop's Wi-Fi link (drivers/board/awdl0.c): Apple's own job, kept apart from
 # the system image's because without the radio it would end and be started again every 10 s. "jbsetup job" hands it to
 # launchd only with the boot-arg awdl=1
@@ -929,11 +926,27 @@ PY
 	{ echo "/hakios/bin/jbsetup job /hakios/LaunchDaemons/com.apple.ScreenTimeAgent.plist &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 	echo "  ScreenTime: com.apple.ScreenTimeAgent registered via jbsetup job (with libhakios-screentime.dylib)"
 fi
+# AirPods / Bluetooth AVRCP remote control (play/pause/next/prev): mkjobs.py omits
+# com.apple.BTServer.avrcp.plist (filename doesn't match "bluetooth"), so bluetoothd fails
+# SendCommand with "Connection invalid". Register it via jbsetup job so it works in boot_b
+# without rebuilding system27.apfs (jbsetup skips safely if a future system image includes it).
+if [ -f "$S/rootfs/System/Library/LaunchDaemons/com.apple.BTServer.avrcp.plist" ]; then
+	python3 - "$S/rootfs/System/Library/LaunchDaemons/com.apple.BTServer.avrcp.plist" "$T/LaunchDaemons/com.apple.BTServer.avrcp.plist" <<'AVRCPPY'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    job = plistlib.load(f)
+job['ThrottleInterval'] = 10
+with open(sys.argv[2], 'wb') as f:
+    plistlib.dump(job, f)
+AVRCPPY
+	{ echo "/hakios/bin/jbsetup job /hakios/LaunchDaemons/com.apple.BTServer.avrcp.plist &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
+	echo "  Bluetooth AVRCP: com.apple.BTServer.avrcp registered via jbsetup job"
+fi
 # Runtime Settings > Apps fix & ScreenTime fallback (works without reflashing the read-only DSU system volume):
 # com.apple.managedappdistributiond hangs at startup and blocks InstalledApps.settings'
 # await AppDistributor.shouldShowAppInstallationSettings(), leaving Settings > Apps blank.
 cat > "$T/bin/settings-apps-fix.sh" <<'APPSFIXEOF'
-#!/var/jb/bin/sh
+#!/hakios/bin/sh
 # waits for /var/jb and its launchctl (iOS 27 has no /bin/launchctl)
 export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/hakios/bin:/usr/bin:/bin:/usr/sbin:/sbin
 LCTL=""
@@ -961,7 +974,7 @@ if [ -n "$LCTL" ]; then
 fi
 APPSFIXEOF
 chmod 755 "$T/bin/settings-apps-fix.sh"
-{ echo "/var/jb/bin/sh /hakios/bin/settings-apps-fix.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
+{ echo "/hakios/bin/sh /hakios/bin/settings-apps-fix.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 # (popsicle, 11-23) our own tweaks for iOS 27 (TWEAKS27=DIR of .debs, default ~/port/tweaks27/debs): installed by dpkg at
 # boot when their version is new (darwin/userland/tweaks-install.sh)
 TWEAKS27=${TWEAKS27:-}
@@ -1056,7 +1069,7 @@ NACSH
 chmod 755 "$T/bin/nac-bridge-init.sh"
 cat > "$T/bin/store-lang-cache-reset-once.sh" <<'SLRST'
 #!/var/jb/bin/sh
-MARK=/private/var/hakios/store-lang-cache-v3.done
+MARK=/private/var/hakios/store-lang-cache-v2.done
 [ -f "$MARK" ] && exit 0
 mkdir -p /private/var/hakios
 rm -rf /private/var/mobile/Library/Caches/com.apple.AppStore \
@@ -1064,18 +1077,13 @@ rm -rf /private/var/mobile/Library/Caches/com.apple.AppStore \
        /private/var/mobile/Library/Caches/com.apple.jetpackassetd \
        /private/var/mobile/Library/Caches/com.apple.amsaccountsd \
        /private/var/mobile/Library/Caches/com.apple.AppleMediaServices \
-       /private/var/mobile/Library/Caches/JetPackResourceBundles \
-       /private/var/mobile/Library/HTTPStorages/com.apple.AppStore* \
-       /private/var/mobile/Library/HTTPStorages/com.apple.amsaccountsd* \
-       /private/var/mobile/Library/HTTPStorages/com.apple.appstored*
-rm -f /private/var/mobile/Library/Preferences/com.apple.AppStore.plist
+       /private/var/mobile/Library/Caches/JetPackResourceBundles
 for d in /private/var/mobile/Containers/Data/Application/*/Library/Caches/com.apple.AppStore \
-         /private/var/mobile/Containers/Data/Application/*/Library/Caches/JetPackResourceBundles \
-         /private/var/mobile/Containers/Data/Application/*/Library/HTTPStorages/com.apple.AppStore*; do
-	[ -e "$d" ] && rm -rf "$d"
+         /private/var/mobile/Containers/Data/Application/*/Library/Caches/JetPackResourceBundles; do
+	[ -d "$d" ] && rm -rf "$d"
 done
 : > "$MARK"
-echo "hakios: store-lang-cache-v3: cleared App Store/AMS caches & HTTPStorages (accounts untouched)" > /dev/console 2>/dev/null || true
+echo "hakios: store-lang-cache-v2: cleared App Store catalog and JetPackResourceBundles caches (accounts untouched)" > /dev/console 2>/dev/null || true
 SLRST
 chmod 755 "$T/bin/store-lang-cache-reset-once.sh"
 { echo "/var/jb/bin/sh /hakios/bin/store-reset-once.sh"; echo "/var/jb/bin/sh /hakios/bin/store-lang-cache-reset-once.sh"; echo "/var/jb/bin/sh /hakios/bin/nac-bridge-init.sh"; echo "/usr/local/sapd >> /var/sapd.log &"; [ -f "$T/bin/redwood_anisetted" ] && echo "/var/jb/bin/sh /hakios/bin/anisetted-keepalive.sh &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
